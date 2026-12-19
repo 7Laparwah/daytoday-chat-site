@@ -1,0 +1,12 @@
+{
+  "name": "daytoday-chat-site",
+  "version": "1.0.0",
+  "description": "DayToDay Wallet Companion Chat Site with PIN-Locked Live Synced Entries & Gemini AI",
+  "main": "server.js",
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "scripts": {
+    "start": "node server.js"
+  }
+}

@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: daytoday-chat-site
+    runtime: node
+    plan: free
+    buildCommand: ""
+    startCommand: "node server.js"
+    healthCheckPath: "/api/health"
+    envVars:
+      - key: GEMINI_API_KEY
+        sync: false

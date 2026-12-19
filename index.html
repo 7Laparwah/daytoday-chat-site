@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>DayToDay Chat</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@2.47.0/tabler-icons.min.css" />
+  <link rel="stylesheet" href="styles.css" />
+
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+  <script src="https://www.gstatic.com/firebasejs/9.15.0/firebase-app-compat.js" defer></script>
+  <script src="https://www.gstatic.com/firebasejs/9.15.0/firebase-firestore-compat.js" defer></script>
+  <script src="https://www.gstatic.com/firebasejs/9.15.0/firebase-auth-compat.js" defer></script>
+
+  <script src="config.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <div class="ambient-bg" aria-hidden="true">
+    <div class="aurora-blob blob-1"></div>
+    <div class="aurora-blob blob-2"></div>
+    <div class="dot-grid"></div>
+  </div>
+
+  <!-- Minimal Top Bar: ONLY 3-line Menu Button (and subtle locked entries pill on mobile) -->
+  <header class="topbar">
+    <button type="button" class="icon-btn" id="menuToggleBtn" onclick="toggleMenuDrawer()" title="Menu" aria-label="Open menu">
+      <i class="ti ti-menu-2"></i>
+    </button>
+    <div class="topbar-right">
+      <button type="button" class="mobile-entries-btn" id="mobileEntriesToggleBtn" onclick="toggleMobileEntriesDrawer()">
+        <i class="ti ti-lock" id="mobileEntriesLockIcon"></i>
+        <span>Entries</span>
+        <span class="mini-count-badge" id="mobileEntriesCountBadge">0</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- Side 3-Line Menu Drawer (All important controls placed neatly inside) -->
+  <div class="drawer-backdrop" id="menuDrawerBackdrop" onclick="closeMenuDrawer()"></div>
+  <aside class="menu-drawer" id="menuDrawer" aria-label="Menu">
+    <div class="menu-drawer-head">
+      <span class="menu-drawer-title">Menu</span>
+      <button type="button" class="icon-btn-sm" onclick="closeMenuDrawer()"><i class="ti ti-x"></i></button>
+    </div>
+
+    <div class="menu-drawer-list">
+      <button type="button" class="menu-row-btn" onclick="closeMenuDrawer(); startNewChat();">
+        <div class="mrb-ico purple"><i class="ti ti-plus"></i></div>
+        <div class="mrb-text">
+          <strong>New Chat</strong>
+          <span>Clear current messages</span>
+        </div>
+      </button>
+
+      <button type="button" class="menu-row-btn" onclick="closeMenuDrawer(); focusEntriesPanel();">
+        <div class="mrb-ico gold"><i class="ti ti-shield-lock" id="menuEntriesIcon"></i></div>
+        <div class="mrb-text">
+          <strong>Entries (PIN Locked)</strong>
+          <span id="menuEntriesSub">0 synced · Enter PIN to view</span>
+        </div>
+      </button>
+
+      <button type="button" class="menu-row-btn" onclick="closeMenuDrawer(); openAuthModal();">
+        <div class="mrb-ico blue"><i class="ti ti-cloud" id="menuSyncIcon"></i></div>
+        <div class="mrb-text">
+          <strong>Link App Account</strong>
+          <span id="menuSyncSub">Not linked — tap to sign in</span>
+        </div>
+      </button>
+
+      <button type="button" class="menu-row-btn" onclick="toggleTheme();">
+        <div class="mrb-ico teal"><i class="ti ti-sun" id="themeToggleIcon"></i></div>
+        <div class="mrb-text">
+          <strong>Appearance</strong>
+          <span id="menuThemeSub">Dark Mode (tap to switch)</span>
+        </div>
+      </button>
+    </div>
+  </aside>
+
+  <!-- Main Workspace: Clean Normal Chat (Left) + PIN-Locked Entries Sidebar (Right) -->
+  <main class="workspace">
+    <section class="chat-pane" aria-label="AI Chat & Entry Assistant">
+      <div class="chat-messages" id="chatMessages"></div>
+
+      <div class="chat-composer-shell">
+        <form class="composer-box" id="chatForm" onsubmit="event.preventDefault(); sendChatMessage(); return false;">
+          <button type="button" class="composer-mic-btn" id="chatMicBtn" onclick="toggleVoiceInput()" title="Speak Entry or Question">
+            <i class="ti ti-microphone" id="chatMicIcon"></i>
+          </button>
+          <input
+            type="text"
+            id="chatInput"
+            class="composer-input"
+            placeholder="Ask anything, balance, or type an entry..."
+            autocomplete="off"
+          />
+          <button type="submit" class="composer-send-btn" id="chatSendBtn" title="Send">
+            <i class="ti ti-arrow-up"></i>
+          </button>
+        </form>
+      </div>
+    </section>
+
+    <div class="drawer-backdrop" id="drawerBackdrop" onclick="closeMobileEntriesDrawer()"></div>
+
+    <!-- RIGHT: PIN-LOCKED ENTRIES SIDEBAR (Locks automatically on every refresh) -->
+    <aside class="entries-pane" id="entriesPane" aria-label="Protected Entries Sidebar">
+      <div class="entries-pane-header">
+        <div class="ep-title-row">
+          <i class="ti ti-shield-lock" id="epHeaderIcon"></i>
+          <span>Entries</span>
+          <span class="ep-count-pill" id="epCountPill">0</span>
+        </div>
+        <div class="ep-header-btns">
+          <button type="button" class="icon-btn-sm" id="epSyncBtn" onclick="manualSyncNow()" title="Sync with Firebase" style="display:none;">
+            <i class="ti ti-refresh"></i>
+          </button>
+          <button type="button" class="lock-now-btn" id="lockEntriesBtn" onclick="lockEntriesPanel()" style="display:none;" title="Hide &amp; Lock Entries">
+            <i class="ti ti-lock"></i> Lock
+          </button>
+          <button type="button" class="icon-btn-sm mobile-only-close" onclick="closeMobileEntriesDrawer()" aria-label="Close panel">
+            <i class="ti ti-x"></i>
+          </button>
+        </div>
+      </div>
+
+      <!-- LOCKED STATE (Default on boot and every refresh) -->
+      <div class="entries-locked-view" id="entriesLockedView">
+        <div class="guard-mascot-card">
+          <div class="guard-lock-badge"><i class="ti ti-lock"></i></div>
+          <h3 id="lockCardTitle">Entries Locked</h3>
+          <p id="lockCardSubtitle">Enter 4-digit PIN to show &amp; edit entries.</p>
+
+          <div class="pin-dots-row" id="sidePinDots">
+            <span class="pin-dot"></span>
+            <span class="pin-dot"></span>
+            <span class="pin-dot"></span>
+            <span class="pin-dot"></span>
+          </div>
+
+          <input
+            type="password"
+            id="sidePinInput"
+            class="pin-direct-input"
+            inputmode="numeric"
+            pattern="[0-9]*"
+            maxlength="4"
+            placeholder="••••"
+            autocomplete="off"
+            oninput="onSidePinInput(this.value)"
+          />
+
+          <div class="pin-error-text" id="sidePinError"></div>
+
+          <div class="mini-keypad">
+            <button type="button" onclick="tapSidePinKey('1')">1</button>
+            <button type="button" onclick="tapSidePinKey('2')">2</button>
+            <button type="button" onclick="tapSidePinKey('3')">3</button>
+            <button type="button" onclick="tapSidePinKey('4')">4</button>
+            <button type="button" onclick="tapSidePinKey('5')">5</button>
+            <button type="button" onclick="tapSidePinKey('6')">6</button>
+            <button type="button" onclick="tapSidePinKey('7')">7</button>
+            <button type="button" onclick="tapSidePinKey('8')">8</button>
+            <button type="button" onclick="tapSidePinKey('9')">9</button>
+            <button type="button" class="kp-action" onclick="clearSidePinKey()">Clear</button>
+            <button type="button" onclick="tapSidePinKey('0')">0</button>
+            <button type="button" class="kp-action" onclick="backspaceSidePinKey()"><i class="ti ti-backspace"></i></button>
+          </div>
+
+          <div class="pin-footer-note" id="pinFooterNote">
+            Syncs with your DayToDay App PIN automatically when linked.
+          </div>
+
+          <button type="button" class="forgot-pin-link" id="forgotPinBtn" onclick="requestPinResetFromApp()">
+            Forgot PIN? Request App Permission
+          </button>
+          <div class="pin-reset-wait-box" id="pinResetWaitBox" style="display:none;">
+            <div class="prw-title"><i class="ti ti-device-mobile-check"></i> Waiting for App Permission...</div>
+            <div class="prw-sub">Open your DayToDay App and tap <b>Approve</b> to create a new PIN.</div>
+            <button type="button" class="prw-cancel" onclick="cancelPinResetRequest()">Cancel Request</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- UNLOCKED STATE -->
+      <div class="entries-unlocked-view" id="entriesUnlockedView" style="display:none;">
+        <div class="ep-summary-grid">
+          <div class="ep-stat-card net">
+            <span class="lbl">Balance</span>
+            <strong id="epNetBalance">₹0</strong>
+          </div>
+          <div class="ep-stat-card inc">
+            <span class="lbl">Received</span>
+            <strong id="epTotalInc">+₹0</strong>
+          </div>
+          <div class="ep-stat-card exp">
+            <span class="lbl">Paid</span>
+            <strong id="epTotalExp">-₹0</strong>
+          </div>
+        </div>
+
+        <div class="ep-search-wrap">
+          <i class="ti ti-search"></i>
+          <input type="text" id="entriesSearchInput" placeholder="Search party, notes or method..." oninput="renderSideEntries()" autocomplete="off" />
+        </div>
+
+        <div class="ep-entries-list" id="sideEntriesList"></div>
+      </div>
+    </aside>
+  </main>
+
+  <!-- Firebase App Account Link Modal -->
+  <div class="modal-backdrop" id="authModal" style="display:none;">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3><i class="ti ti-cloud-lock"></i> Link DayToDay App Account</h3>
+        <button type="button" class="icon-btn-sm" onclick="closeAuthModal()"><i class="ti ti-x"></i></button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc">Sign in with the same Google or Email account used in your DayToDay APK so entries, parties &amp; PIN stay synced.</p>
+
+        <div id="authSignedInBox" style="display:none;" class="signed-in-box">
+          <div class="si-user-row">
+            <div class="si-avatar" id="siAvatar">R</div>
+            <div>
+              <div class="si-name" id="siName">Connected User</div>
+              <div class="si-email" id="siEmail">user@example.com</div>
+            </div>
+          </div>
+          <div class="si-actions">
+            <button type="button" class="btn-primary" onclick="manualSyncNow()"><i class="ti ti-refresh"></i> Sync Now</button>
+            <button type="button" class="btn-danger" onclick="signOutAppAccount()"><i class="ti ti-logout"></i> Sign Out</button>
+          </div>
+        </div>
+
+        <div id="authSignInBox">
+          <div id="googleSignInContainer" class="google-btn-holder"></div>
+          <div class="auth-divider"><span>OR EMAIL LOGIN</span></div>
+          <div class="form-group">
+            <label>Email</label>
+            <input type="email" id="loginEmailInput" placeholder="you@gmail.com" />
+          </div>
+          <div class="form-group">
+            <label>Password</label>
+            <input type="password" id="loginPasswordInput" placeholder="Enter password" />
+          </div>
+          <div class="auth-error-msg" id="authErrorMsg"></div>
+          <button type="button" class="btn-primary full" id="emailLoginBtn" onclick="signInWithEmailForm()">
+            <i class="ti ti-login"></i> Sign In &amp; Sync Data
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Edit Entry Modal -->
+  <div class="modal-backdrop" id="editEntryModal" style="display:none;">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3><i class="ti ti-edit"></i> Edit Entry</h3>
+        <button type="button" class="icon-btn-sm" onclick="closeEditModal()"><i class="ti ti-x"></i></button>
+      </div>
+      <div class="modal-body">
+        <div class="type-switch">
+          <button type="button" id="editTypeExpBtn" class="active exp" onclick="setEditType('expense')">Payment (-)</button>
+          <button type="button" id="editTypeIncBtn" class="inc" onclick="setEditType('income')">Received (+)</button>
+        </div>
+        <div class="form-grid">
+          <div class="form-group">
+            <label>Amount (₹)</label>
+            <input type="number" step="0.01" id="editAmountInput" placeholder="0" />
+          </div>
+          <div class="form-group">
+            <label>Date</label>
+            <input type="date" id="editDateInput" />
+          </div>
+          <div class="form-group">
+            <label>Party Name</label>
+            <select id="editPartySelect"></select>
+          </div>
+          <div class="form-group">
+            <label>Payment Method</label>
+            <select id="editMethodSelect"></select>
+          </div>
+          <div class="form-group full">
+            <label>Notes</label>
+            <input type="text" id="editNotesInput" placeholder="Purpose or details..." />
+          </div>
+        </div>
+        <div class="modal-foot-actions">
+          <button type="button" class="btn-danger" onclick="deleteEditedEntry()"><i class="ti ti-trash"></i> Delete</button>
+          <button type="button" class="btn-primary" onclick="saveEditedEntry()"><i class="ti ti-check"></i> Save Changes</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast-stack" id="toastStack"></div>
+</body>
+</html>
