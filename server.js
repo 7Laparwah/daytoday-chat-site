@@ -91,9 +91,9 @@ async function handleGeminiModels(res) {
   } catch (e) {}
   return sendJson(res, 200, {
     models: [
-      { name: 'models/gemini-2.5-flash', supportedGenerationMethods: ['generateContent'] },
-      { name: 'models/gemini-2.5-flash-lite', supportedGenerationMethods: ['generateContent'] },
-      { name: 'models/gemini-2.0-flash', supportedGenerationMethods: ['generateContent'] }
+      { name: 'models/gemini-3.5-flash-lite', supportedGenerationMethods: ['generateContent'] },
+      { name: 'models/gemini-3.5-flash', supportedGenerationMethods: ['generateContent'] },
+      { name: 'models/gemini-flash-latest', supportedGenerationMethods: ['generateContent'] }
     ]
   });
 }
@@ -110,18 +110,32 @@ async function handleGeminiGenerate(req, res) {
   req.on('end', async () => {
     try {
       const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
-      const model = String(parsed.model || 'gemini-2.5-flash').replace(/^models\//, '') || 'gemini-2.5-flash';
+      const reqModel = String(parsed.model || 'gemini-3.5-flash-lite').replace(/^models\//, '') || 'gemini-3.5-flash-lite';
       const innerBody = JSON.stringify(parsed.body || parsed);
       const isAq = GEMINI_API_KEY.startsWith('AQ.');
-      const primaryUrl = isAq
-        ? `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`
-        : `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`;
       const headers = isAq ? { 'x-goog-api-key': GEMINI_API_KEY } : {};
-      let out = await httpsRequestJson('POST', primaryUrl, innerBody, headers);
-      if ((out.status < 200 || out.status >= 300) && isAq) {
-        const vertexUrl = `https://aiplatform.googleapis.com/v1/publishers/google/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`;
-        out = await httpsRequestJson('POST', vertexUrl, innerBody, { 'x-goog-api-key': GEMINI_API_KEY });
+      const modelCandidates = Array.from(new Set([
+        reqModel,
+        'gemini-3.5-flash-lite',
+        'gemini-3.5-flash',
+        'gemini-flash-latest'
+      ]));
+
+      let out = null;
+      for (const m of modelCandidates) {
+        const url = isAq
+          ? `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent`
+          : `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`;
+        out = await httpsRequestJson('POST', url, innerBody, headers);
+        if (out.status >= 200 && out.status < 300) break;
       }
+
+      if ((!out || out.status < 200 || out.status >= 300) && isAq && out && (out.status === 401 || out.status === 403)) {
+        const vertexUrl = `https://aiplatform.googleapis.com/v1/publishers/google/models/${encodeURIComponent(reqModel)}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`;
+        const vOut = await httpsRequestJson('POST', vertexUrl, innerBody, { 'x-goog-api-key': GEMINI_API_KEY });
+        if (vOut.status >= 200 && vOut.status < 300) out = vOut;
+      }
+
       res.writeHead(out.status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
       res.end(out.body);
     } catch (err) {

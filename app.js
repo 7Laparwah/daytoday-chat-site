@@ -6,31 +6,44 @@ const LS_KEYS = {
   entries: 'daytoday_site_entries_cache',
   customParties: 'daytoday_site_custom_parties',
   chatHistory: 'daytoday_site_chat_history',
+  chatSessionsPrefix: 'daytoday_site_chat_sessions_',
   pendingQueue: 'daytoday_site_pending_queue',
   pinHash: 'daytoday_site_pin_hash',
   geminiKey: 'daytoday_site_gemini_key'
 };
 
-// Strictly in-memory so Entries lock & hide again on EVERY refresh!
+const AUTO_LOCK_SECONDS = 55;
+
+// Strictly in-memory so Entries & History lock & hide again on EVERY refresh and after 55s!
 let entriesUnlocked = false;
 let entries = [];
 let customParties = [];
 let chatMessages = [];
+let chatSessions = [];
+let currentSessionId = null;
+let viewingSavedHistory = false;
+let activeVaultTab = 'entries';
+let autoLockInterval = null;
+let autoLockSecondsLeft = 0;
 let pendingQueue = [];
 let currentUser = null;
 let firebaseReady = false;
 let db = null;
 let entriesUnsubscribe = null;
-let pinDocUnsubscribe = null;
-let pinResetUnsubscribe = null;
+let historyUnsubscribe = null;
+let pinDocUnsubscribes = [];
+let pinResetUnsubscribes = [];
 let activeGoogleSubUid = localStorage.getItem('daytoday_site_google_sub') || null;
 let cloudPinHash = null;
+let cloudPinLoadedForUid = null;
+let pinResetApprovedByApp = false;
+let activePinResetRequestId = '';
 let syncedCloudGeminiKey = '';
 let pinMode = 'verify';
 let pinCreateFirst = '';
 let editingEntryId = null;
 let editingEntryType = 'expense';
-let cachedGeminiModel = 'gemini-2.5-flash';
+let cachedGeminiModel = 'gemini-3.5-flash-lite';
 let recognition = null;
 let voiceListening = false;
 
@@ -38,6 +51,9 @@ document.addEventListener('DOMContentLoaded', () => {
   initTheme();
   loadLocalState();
   entriesUnlocked = false;
+  chatMessages = [];
+  currentSessionId = null;
+  viewingSavedHistory = false;
   applyEntriesLockUi();
   renderChatMessages();
   refreshPinModeUi();
@@ -66,6 +82,40 @@ function toggleTheme() {
   applyTheme(cur === 'dark' ? 'light' : 'dark');
 }
 
+function getHistoryStorageKey(uidOverride) {
+  const scope = uidOverride || (currentUser && currentUser.uid) || 'guest';
+  return LS_KEYS.chatSessionsPrefix + String(scope);
+}
+
+function loadChatSessionsLocal(uidOverride) {
+  try {
+    const rawS = JSON.parse(localStorage.getItem(getHistoryStorageKey(uidOverride)) || '[]');
+    chatSessions = Array.isArray(rawS) ? rawS : [];
+  } catch (e) {
+    chatSessions = [];
+  }
+  // Migrate any legacy plaintext chatHistory once into PIN-locked chatSessions, then remove legacy key
+  try {
+    const legacy = JSON.parse(localStorage.getItem(LS_KEYS.chatHistory) || '[]');
+    if (Array.isArray(legacy) && legacy.some(m => m && !m.thinking && m.text)) {
+      const cleanMsgs = legacy.filter(m => m && !m.thinking).slice(-60);
+      const firstUser = cleanMsgs.find(m => m.role === 'user' && m.text);
+      const sid = 'chat_legacy_' + Date.now();
+      chatSessions.unshift({
+        id: sid,
+        title: (firstUser ? firstUser.text : 'Previous Chat').slice(0, 60),
+        createdAt: new Date(cleanMsgs[0]?.ts || Date.now()).toISOString(),
+        updatedAt: new Date(cleanMsgs[cleanMsgs.length - 1]?.ts || Date.now()).toISOString(),
+        updatedAtMs: cleanMsgs[cleanMsgs.length - 1]?.ts || Date.now(),
+        messages: cleanMsgs
+      });
+      localStorage.setItem(getHistoryStorageKey(uidOverride), JSON.stringify(chatSessions.slice(0, 40)));
+    }
+    localStorage.removeItem(LS_KEYS.chatHistory);
+  } catch (e) {}
+  chatSessions.sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0));
+}
+
 function loadLocalState() {
   try {
     const rawE = JSON.parse(localStorage.getItem(LS_KEYS.entries) || '[]');
@@ -76,13 +126,14 @@ function loadLocalState() {
     if (Array.isArray(rawP)) customParties = rawP;
   } catch (e) { customParties = []; }
   try {
-    const rawC = JSON.parse(localStorage.getItem(LS_KEYS.chatHistory) || '[]');
-    if (Array.isArray(rawC)) chatMessages = rawC.slice(-60);
-  } catch (e) { chatMessages = []; }
-  try {
     const rawQ = JSON.parse(localStorage.getItem(LS_KEYS.pendingQueue) || '[]');
     if (Array.isArray(rawQ)) pendingQueue = rawQ;
   } catch (e) { pendingQueue = []; }
+  // Always open/refresh on a clean new chat page (never show old chat on load)
+  chatMessages = [];
+  currentSessionId = null;
+  viewingSavedHistory = false;
+  loadChatSessionsLocal('guest');
   cloudPinHash = localStorage.getItem(LS_KEYS.pinHash) || null;
   updateCountsUi();
 }
@@ -92,8 +143,53 @@ function saveEntriesLocal() {
   updateCountsUi();
 }
 
+function saveChatSessionsLocal() {
+  try {
+    localStorage.setItem(getHistoryStorageKey(), JSON.stringify(chatSessions.slice(0, 40)));
+  } catch (e) {}
+  updateCountsUi();
+}
+
 function saveChatLocal() {
-  try { localStorage.setItem(LS_KEYS.chatHistory, JSON.stringify(chatMessages.slice(-60))); } catch (e) {}
+  const cleanMsgs = (chatMessages || []).filter(m => m && !m.thinking).slice(-60);
+  if (!cleanMsgs.length) return;
+  if (!currentSessionId) {
+    currentSessionId = 'chat_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
+  }
+  const firstUser = cleanMsgs.find(m => m.role === 'user' && m.text);
+  const title = (firstUser ? firstUser.text : 'Saved Chat').trim().slice(0, 60) || 'Saved Chat';
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const existingIdx = chatSessions.findIndex(s => String(s.id) === String(currentSessionId));
+  const sessionObj = {
+    id: String(currentSessionId),
+    title,
+    createdAt: existingIdx > -1 ? (chatSessions[existingIdx].createdAt || nowIso) : nowIso,
+    updatedAt: nowIso,
+    updatedAtMs: nowMs,
+    messages: cleanMsgs.map(m => ({
+      id: m.id,
+      role: m.role,
+      text: m.text || '',
+      entry: m.entry ? {
+        id: m.entry.id,
+        party: m.entry.party,
+        method: m.entry.method,
+        amount: m.entry.amount,
+        type: m.entry.type,
+        date: m.entry.date,
+        notes: m.entry.notes || ''
+      } : null,
+      ts: m.ts || nowMs
+    }))
+  };
+  if (existingIdx > -1) chatSessions[existingIdx] = sessionObj;
+  else chatSessions.unshift(sessionObj);
+  chatSessions.sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0));
+  chatSessions = chatSessions.slice(0, 40);
+  saveChatSessionsLocal();
+  pushChatSessionToFirebase(sessionObj);
+  if (entriesUnlocked && activeVaultTab === 'history') renderSideHistory();
 }
 
 function savePendingQueue() {
@@ -102,19 +198,30 @@ function savePendingQueue() {
 
 function updateCountsUi() {
   const cnt = Array.isArray(entries) ? entries.length : 0;
+  const hCnt = Array.isArray(chatSessions) ? chatSessions.length : 0;
   const epPill = document.getElementById('epCountPill');
   const mobBadge = document.getElementById('mobileEntriesCountBadge');
+  const tabEnt = document.getElementById('tabEntriesCount');
+  const tabHis = document.getElementById('tabHistoryCount');
   if (epPill) epPill.textContent = String(cnt);
   if (mobBadge) mobBadge.textContent = String(cnt);
+  if (tabEnt) tabEnt.textContent = String(cnt);
+  if (tabHis) tabHis.textContent = String(hCnt);
   refreshMenuSubtitles();
 }
 
 function refreshMenuSubtitles() {
   const cnt = Array.isArray(entries) ? entries.length : 0;
+  const hCnt = Array.isArray(chatSessions) ? chatSessions.length : 0;
   const entSub = document.getElementById('menuEntriesSub');
   const entIco = document.getElementById('menuEntriesIcon');
-  if (entSub) entSub.textContent = entriesUnlocked ? `${cnt} entries unlocked` : `${cnt} synced · Enter PIN to view`;
+  if (entSub) entSub.textContent = entriesUnlocked ? `${cnt} entries unlocked (${autoLockSecondsLeft}s)` : `${cnt} synced · Enter PIN to view`;
   if (entIco) entIco.className = entriesUnlocked ? 'ti ti-shield-check' : 'ti ti-shield-lock';
+
+  const hisSub = document.getElementById('menuHistorySub');
+  const hisIco = document.getElementById('menuHistoryIcon');
+  if (hisSub) hisSub.textContent = entriesUnlocked ? `${hCnt} chats unlocked (${autoLockSecondsLeft}s)` : `${hCnt} saved · Enter PIN to view`;
+  if (hisIco) hisIco.className = entriesUnlocked ? 'ti ti-history-toggle' : 'ti ti-history';
 
   const syncSub = document.getElementById('menuSyncSub');
   if (syncSub) {
@@ -155,17 +262,44 @@ function closeMenuDrawer() {
   document.getElementById('menuDrawerBackdrop')?.classList.remove('show');
 }
 
-function focusEntriesPanel() {
+function focusEntriesPanel(tab = 'entries') {
+  activeVaultTab = tab === 'history' ? 'history' : 'entries';
+  if (entriesUnlocked) {
+    switchVaultTab(activeVaultTab);
+  }
   if (window.innerWidth <= 900) {
-    toggleMobileEntriesDrawer();
+    const pane = document.getElementById('entriesPane');
+    const bd = document.getElementById('drawerBackdrop');
+    if (pane && !pane.classList.contains('open')) {
+      pane.classList.add('open');
+      if (bd) bd.classList.add('show');
+    }
+    if (!entriesUnlocked) setTimeout(() => document.getElementById('sidePinInput')?.focus(), 180);
   } else {
     document.getElementById('sidePinInput')?.focus();
   }
 }
 
+function switchVaultTab(tab) {
+  activeVaultTab = tab === 'history' ? 'history' : 'entries';
+  const entBtn = document.getElementById('tabBtnEntries');
+  const hisBtn = document.getElementById('tabBtnHistory');
+  const entBody = document.getElementById('entriesTabBody');
+  const hisBody = document.getElementById('historyTabBody');
+  if (entBtn) entBtn.classList.toggle('active', activeVaultTab === 'entries');
+  if (hisBtn) hisBtn.classList.toggle('active', activeVaultTab === 'history');
+  if (entBody) entBody.style.display = activeVaultTab === 'entries' ? 'flex' : 'none';
+  if (hisBody) hisBody.style.display = activeVaultTab === 'history' ? 'flex' : 'none';
+  if (entriesUnlocked) {
+    if (activeVaultTab === 'entries') renderSideEntries();
+    else renderSideHistory();
+  }
+}
+
 function startNewChat() {
   chatMessages = [];
-  saveChatLocal();
+  currentSessionId = null;
+  viewingSavedHistory = false;
   renderChatMessages();
   showToast('New chat ready', 'info');
 }
@@ -201,20 +335,23 @@ function refreshPinModeUi() {
   const subEl = document.getElementById('lockCardSubtitle');
   const noteEl = document.getElementById('pinFooterNote');
   const forgotBtn = document.getElementById('forgotPinBtn');
+  const canCreatePin = pinResetApprovedByApp || (!activeHash && (!currentUser || cloudPinLoadedForUid === currentUser.uid));
 
-  if (!activeHash || pinMode === 'create') {
-    pinMode = 'create';
-    pinCreateFirst = '';
-    if (titleEl) titleEl.textContent = 'Create Entries PIN';
-    if (subEl) subEl.textContent = 'Set a 4-digit PIN (syncs with DayToDay App).';
-    if (noteEl) noteEl.textContent = 'Chat stays open anytime; entries hide on every refresh.';
+  if (canCreatePin && (!activeHash || pinMode === 'create' || pinMode === 'confirm')) {
+    if (pinMode !== 'confirm') {
+      pinMode = 'create';
+      pinCreateFirst = '';
+      if (titleEl) titleEl.textContent = pinResetApprovedByApp ? 'App Approved! Set New PIN' : 'Create Vault PIN';
+      if (subEl) subEl.textContent = 'Set a 4-digit PIN (syncs with DayToDay App).';
+    }
+    if (noteEl) noteEl.textContent = 'Entries & History hide on refresh and auto-lock in 55s.';
     if (forgotBtn) forgotBtn.style.display = 'none';
   } else {
     pinMode = 'verify';
-    if (titleEl) titleEl.textContent = 'Entries Locked';
-    if (subEl) subEl.textContent = 'Enter 4-digit PIN to show & edit entries.';
+    if (titleEl) titleEl.textContent = 'Vault Locked';
+    if (subEl) subEl.textContent = 'Enter 4-digit PIN to view Entries & History (auto-locks in 55s).';
     if (noteEl) noteEl.textContent = currentUser ? `Synced PIN (${currentUser.email || 'App Account'})` : 'Link App Account to sync your DayToDay PIN.';
-    if (forgotBtn) forgotBtn.style.display = 'inline-block';
+    if (forgotBtn) forgotBtn.style.display = activeHash || currentUser ? 'inline-block' : 'none';
   }
 }
 
@@ -273,8 +410,13 @@ async function onSidePinInput(rawVal) {
   if (val.length !== 4 || _pinCheckBusy) return;
   _pinCheckBusy = true;
   try {
+    if (currentUser && cloudPinLoadedForUid !== currentUser.uid && !pinResetApprovedByApp) {
+      await syncSecurityPinFromCloud(currentUser.uid);
+    }
     const activeHash = cloudPinHash || localStorage.getItem(LS_KEYS.pinHash);
-    if (!activeHash || pinMode === 'create' || pinMode === 'confirm') {
+    const allowCreate = pinResetApprovedByApp || (!activeHash && (!currentUser || cloudPinLoadedForUid === currentUser.uid));
+
+    if (allowCreate && (!activeHash || pinMode === 'create' || pinMode === 'confirm')) {
       if (pinMode !== 'confirm') {
         pinCreateFirst = val;
         pinMode = 'confirm';
@@ -286,39 +428,41 @@ async function onSidePinInput(rawVal) {
         if (val !== pinCreateFirst) {
           pinMode = 'create';
           pinCreateFirst = '';
-          document.getElementById('lockCardTitle').textContent = 'Create Entries PIN';
+          document.getElementById('lockCardTitle').textContent = pinResetApprovedByApp ? 'App Approved! Set New PIN' : 'Create Vault PIN';
           document.getElementById('lockCardSubtitle').textContent = 'PINs did not match. Try again.';
           shakePinError('PIN did not match');
         } else {
           const newHash = await hashPinSha256(val);
           cloudPinHash = newHash;
           localStorage.setItem(LS_KEYS.pinHash, newHash);
+          pinResetApprovedByApp = false;
+          activePinResetRequestId = '';
           if (firebaseReady && db && currentUser && currentUser.uid) {
             const secData = { appPinHash: newHash, updatedAt: new Date().toISOString() };
-            db.collection('users').doc(String(currentUser.uid)).collection('settings').doc('security')
-              .set(secData, { merge: true }).catch(() => {});
-            if (activeGoogleSubUid && activeGoogleSubUid !== currentUser.uid) {
-              db.collection('users').doc(String(activeGoogleSubUid)).collection('settings').doc('security')
+            const candidateUids = Array.from(new Set([String(currentUser.uid), activeGoogleSubUid].filter(Boolean)));
+            for (const cid of candidateUids) {
+              db.collection('users').doc(cid).collection('settings').doc('security')
                 .set(secData, { merge: true }).catch(() => {});
-            }
-            db.collection('users').doc(String(currentUser.uid)).collection('settings').doc('pin_reset_request')
-              .set({ status: 'completed', completedAt: new Date().toISOString() }, { merge: true }).catch(() => {});
-            if (activeGoogleSubUid && activeGoogleSubUid !== currentUser.uid) {
-              db.collection('users').doc(String(activeGoogleSubUid)).collection('settings').doc('pin_reset_request')
+              db.collection('users').doc(cid).collection('settings').doc('pin_reset_request')
                 .set({ status: 'completed', completedAt: new Date().toISOString() }, { merge: true }).catch(() => {});
             }
           }
           unlockEntriesPanel();
-          showToast('New PIN synced with App ✓', 'success');
+          showToast('New PIN synced with App ✓ (Auto-locks in 55s)', 'success');
         }
       }
+      return;
+    }
+
+    if (!activeHash) {
+      shakePinError('Wait for App PIN sync or Forgot PIN');
       return;
     }
 
     const enteredHash = await hashPinSha256(val);
     if (enteredHash === activeHash || val === activeHash) {
       unlockEntriesPanel();
-      showToast('Entries unlocked ✓', 'success');
+      showToast('Unlocked for 55s ✓', 'success');
     } else {
       shakePinError('Incorrect PIN — try again');
     }
@@ -327,27 +471,79 @@ async function onSidePinInput(rawVal) {
   }
 }
 
+function updateAutoLockBadgeUi() {
+  const badge = document.getElementById('autoLockBadge');
+  if (!badge) return;
+  if (!entriesUnlocked) {
+    badge.style.display = 'none';
+    badge.classList.remove('warn');
+    return;
+  }
+  badge.style.display = 'inline-flex';
+  badge.textContent = `${autoLockSecondsLeft}s`;
+  badge.classList.toggle('warn', autoLockSecondsLeft <= 10);
+}
+
+function stopAutoLockTimer() {
+  if (autoLockInterval) {
+    clearInterval(autoLockInterval);
+    autoLockInterval = null;
+  }
+  autoLockSecondsLeft = 0;
+  updateAutoLockBadgeUi();
+}
+
+function startAutoLockTimer() {
+  stopAutoLockTimer();
+  autoLockSecondsLeft = AUTO_LOCK_SECONDS;
+  updateAutoLockBadgeUi();
+  refreshMenuSubtitles();
+  autoLockInterval = setInterval(() => {
+    if (!entriesUnlocked) {
+      stopAutoLockTimer();
+      return;
+    }
+    autoLockSecondsLeft -= 1;
+    if (autoLockSecondsLeft <= 0) {
+      lockEntriesPanel('Auto-locked after 55s 🔒');
+      return;
+    }
+    updateAutoLockBadgeUi();
+    refreshMenuSubtitles();
+  }, 1000);
+}
+
 function unlockEntriesPanel() {
   entriesUnlocked = true;
+  pinResetApprovedByApp = false;
+  activePinResetRequestId = '';
   const inp = document.getElementById('sidePinInput');
   if (inp) inp.value = '';
   updatePinDots('');
   const errEl = document.getElementById('sidePinError');
   if (errEl) errEl.textContent = '';
   applyEntriesLockUi();
-  renderSideEntries();
-  refreshMenuSubtitles();
+  switchVaultTab(activeVaultTab || 'entries');
+  startAutoLockTimer();
 }
 
-function lockEntriesPanel() {
+function lockEntriesPanel(customMsg) {
   entriesUnlocked = false;
+  stopAutoLockTimer();
+  closeEditModal();
   const inp = document.getElementById('sidePinInput');
   if (inp) inp.value = '';
   updatePinDots('');
+  if (viewingSavedHistory) {
+    chatMessages = [];
+    currentSessionId = null;
+    viewingSavedHistory = false;
+    renderChatMessages();
+  }
   applyEntriesLockUi();
   refreshPinModeUi();
   refreshMenuSubtitles();
-  showToast('Entries locked 🔒', 'info');
+  showToast(typeof customMsg === 'string' && customMsg ? customMsg : 'Entries & History locked 🔒', 'info');
 }
 
 function applyEntriesLockUi() {
@@ -374,7 +570,10 @@ function applyEntriesLockUi() {
     if (mobIcon) mobIcon.className = 'ti ti-lock';
     const listEl = document.getElementById('sideEntriesList');
     if (listEl) listEl.innerHTML = '';
+    const histEl = document.getElementById('sideHistoryList');
+    if (histEl) histEl.innerHTML = '';
   }
+  updateAutoLockBadgeUi();
 }
 
 // ===== FIREBASE AUTH & TWO-WAY REALTIME SYNC =====
@@ -391,18 +590,29 @@ function initFirebaseApp() {
       currentUser = user || null;
       updateSyncBadgeUi();
       if (user) {
+        loadChatSessionsLocal(user.uid);
+        updateCountsUi();
         await syncSecurityPinFromCloud(user.uid);
         await syncCustomPartiesFromCloud(user.uid);
         await syncGeminiKeyFromCloud(user.uid);
         await flushPendingQueue();
         attachRealtimeEntriesListener(user.uid);
+        attachRealtimeHistoryListener(user.uid);
         attachRealtimePinListener(user.uid);
         refreshPinModeUi();
         refreshMenuSubtitles();
       } else {
+        cloudPinLoadedForUid = null;
+        pinResetApprovedByApp = false;
+        activePinResetRequestId = '';
         if (entriesUnsubscribe) { entriesUnsubscribe(); entriesUnsubscribe = null; }
-        if (pinDocUnsubscribe) { pinDocUnsubscribe(); pinDocUnsubscribe = null; }
-        if (pinResetUnsubscribe) { pinResetUnsubscribe(); pinResetUnsubscribe = null; }
+        if (historyUnsubscribe) { historyUnsubscribe(); historyUnsubscribe = null; }
+        pinDocUnsubscribes.forEach(fn => { try { fn(); } catch (e) {} });
+        pinDocUnsubscribes = [];
+        pinResetUnsubscribes.forEach(fn => { try { fn(); } catch (e) {} });
+        pinResetUnsubscribes = [];
+        loadChatSessionsLocal('guest');
+        updateCountsUi();
         refreshPinModeUi();
         refreshMenuSubtitles();
       }
@@ -542,9 +752,26 @@ async function signOutAppAccount() {
   try {
     await firebase.auth().signOut();
     entriesUnlocked = false;
+    stopAutoLockTimer();
+    entries = [];
+    chatMessages = [];
+    chatSessions = [];
+    currentSessionId = null;
+    viewingSavedHistory = false;
+    cloudPinHash = null;
+    cloudPinLoadedForUid = null;
+    pinResetApprovedByApp = false;
+    activePinResetRequestId = '';
+    activeGoogleSubUid = null;
+    localStorage.removeItem(LS_KEYS.entries);
+    localStorage.removeItem(LS_KEYS.pinHash);
+    localStorage.removeItem('daytoday_site_google_sub');
+    renderChatMessages();
     applyEntriesLockUi();
+    updateCountsUi();
+    refreshPinModeUi();
     closeAuthModal();
-    showToast('Signed out', 'info');
+    showToast('Signed out & vault locked 🔒', 'info');
   } catch (e) {}
 }
 
@@ -556,22 +783,34 @@ async function syncSecurityPinFromCloud(uid) {
       if (snap.exists && snap.data() && snap.data().appPinHash) {
         cloudPinHash = snap.data().appPinHash;
         localStorage.setItem(LS_KEYS.pinHash, cloudPinHash);
+        cloudPinLoadedForUid = String(uid);
         return;
       }
     } catch (e) {}
   }
+  cloudPinLoadedForUid = String(uid);
 }
 
 function attachRealtimePinListener(uid) {
-  if (pinDocUnsubscribe) { pinDocUnsubscribe(); pinDocUnsubscribe = null; }
-  pinDocUnsubscribe = db.collection('users').doc(String(uid)).collection('settings').doc('security')
-    .onSnapshot((snap) => {
-      if (snap.exists && snap.data() && snap.data().appPinHash) {
-        cloudPinHash = snap.data().appPinHash;
-        localStorage.setItem(LS_KEYS.pinHash, cloudPinHash);
-        if (!entriesUnlocked) refreshPinModeUi();
-      }
-    }, () => {});
+  pinDocUnsubscribes.forEach(fn => { try { fn(); } catch (e) {} });
+  pinDocUnsubscribes = [];
+  const candidateUids = Array.from(new Set([String(uid), activeGoogleSubUid].filter(Boolean)));
+  candidateUids.forEach(cid => {
+    const unsub = db.collection('users').doc(cid).collection('settings').doc('security')
+      .onSnapshot((snap) => {
+        if (snap.exists && snap.data() && snap.data().appPinHash) {
+          cloudPinHash = snap.data().appPinHash;
+          localStorage.setItem(LS_KEYS.pinHash, cloudPinHash);
+          if (!entriesUnlocked) refreshPinModeUi();
+        }
+      }, () => {});
+    pinDocUnsubscribes.push(unsub);
+  });
+}
+
+function clearPinResetListeners() {
+  pinResetUnsubscribes.forEach(fn => { try { fn(); } catch (e) {} });
+  pinResetUnsubscribes = [];
 }
 
 async function requestPinResetFromApp() {
@@ -585,9 +824,12 @@ async function requestPinResetFromApp() {
   if (waitBox) waitBox.style.display = 'block';
   if (forgotBtn) forgotBtn.style.display = 'none';
 
+  pinResetApprovedByApp = false;
+  const reqId = 'pr_' + Date.now();
+  activePinResetRequestId = reqId;
   const reqPayload = {
     status: 'pending',
-    requestId: 'pr_' + Date.now(),
+    requestId: reqId,
     source: 'DayToDay Chat Site',
     requestedByEmail: currentUser.email || '',
     requestedAt: new Date().toISOString()
@@ -598,42 +840,94 @@ async function requestPinResetFromApp() {
       .set(reqPayload, { merge: true }).catch(() => {});
   }
 
-  if (pinResetUnsubscribe) { pinResetUnsubscribe(); pinResetUnsubscribe = null; }
-  pinResetUnsubscribe = db.collection('users').doc(String(currentUser.uid)).collection('settings').doc('pin_reset_request')
-    .onSnapshot((snap) => {
-      if (!snap.exists || !snap.data()) return;
-      const d = snap.data();
-      if (d.status === 'approved') {
-        if (pinResetUnsubscribe) { pinResetUnsubscribe(); pinResetUnsubscribe = null; }
-        if (waitBox) waitBox.style.display = 'none';
-        cloudPinHash = null;
-        localStorage.removeItem(LS_KEYS.pinHash);
-        pinMode = 'create';
-        pinCreateFirst = '';
-        refreshPinModeUi();
-        document.getElementById('lockCardTitle').textContent = 'App Approved! Set New PIN';
-        document.getElementById('lockCardSubtitle').textContent = 'Enter your new 4-digit PIN (updates App too).';
-        document.getElementById('sidePinInput')?.focus();
-        showToast('Permission approved by DayToDay App ✓', 'success');
-      } else if (d.status === 'denied') {
-        if (pinResetUnsubscribe) { pinResetUnsubscribe(); pinResetUnsubscribe = null; }
-        if (waitBox) waitBox.style.display = 'none';
-        if (forgotBtn) forgotBtn.style.display = 'inline-block';
-        showToast('PIN reset denied from DayToDay App', 'error');
-      }
-    }, () => {});
+  clearPinResetListeners();
+  candidateUids.forEach(cid => {
+    const unsub = db.collection('users').doc(cid).collection('settings').doc('pin_reset_request')
+      .onSnapshot((snap) => {
+        if (!snap.exists || !snap.data()) return;
+        const d = snap.data();
+        if (d.requestId && activePinResetRequestId && d.requestId !== activePinResetRequestId) return;
+        if (d.status === 'approved') {
+          clearPinResetListeners();
+          if (waitBox) waitBox.style.display = 'none';
+          pinResetApprovedByApp = true;
+          cloudPinHash = null;
+          localStorage.removeItem(LS_KEYS.pinHash);
+          pinMode = 'create';
+          pinCreateFirst = '';
+          refreshPinModeUi();
+          document.getElementById('lockCardTitle').textContent = 'App Approved! Set New PIN';
+          document.getElementById('lockCardSubtitle').textContent = 'Enter your new 4-digit PIN (updates App too).';
+          document.getElementById('sidePinInput')?.focus();
+          showToast('Permission approved by DayToDay App ✓', 'success');
+        } else if (d.status === 'denied') {
+          clearPinResetListeners();
+          pinResetApprovedByApp = false;
+          activePinResetRequestId = '';
+          if (waitBox) waitBox.style.display = 'none';
+          if (forgotBtn) forgotBtn.style.display = 'inline-block';
+          showToast('PIN reset denied from DayToDay App', 'error');
+        }
+      }, () => {});
+    pinResetUnsubscribes.push(unsub);
+  });
 }
 
 async function cancelPinResetRequest() {
-  if (pinResetUnsubscribe) { pinResetUnsubscribe(); pinResetUnsubscribe = null; }
+  clearPinResetListeners();
+  pinResetApprovedByApp = false;
+  activePinResetRequestId = '';
   const waitBox = document.getElementById('pinResetWaitBox');
   const forgotBtn = document.getElementById('forgotPinBtn');
   if (waitBox) waitBox.style.display = 'none';
   if (forgotBtn) forgotBtn.style.display = 'inline-block';
   if (firebaseReady && db && currentUser && currentUser.uid) {
-    db.collection('users').doc(String(currentUser.uid)).collection('settings').doc('pin_reset_request')
-      .set({ status: 'cancelled', updatedAt: new Date().toISOString() }, { merge: true }).catch(() => {});
+    const candidateUids = Array.from(new Set([String(currentUser.uid), activeGoogleSubUid].filter(Boolean)));
+    candidateUids.forEach(cid => {
+      db.collection('users').doc(cid).collection('settings').doc('pin_reset_request')
+        .set({ status: 'cancelled', updatedAt: new Date().toISOString() }, { merge: true }).catch(() => {});
+    });
   }
+}
+
+async function pushChatSessionToFirebase(sessionObj) {
+  if (!firebaseReady || !db || !currentUser || !currentUser.uid || !sessionObj || !sessionObj.id) return;
+  try {
+    const payload = cleanFirestoreDoc({
+      ...sessionObj,
+      updatedAtMs: Number(sessionObj.updatedAtMs) || Date.now()
+    });
+    await db.collection('users').doc(String(currentUser.uid)).collection('chat_sessions').doc(String(sessionObj.id))
+      .set(payload, { merge: true });
+  } catch (e) {}
+}
+
+async function deleteChatSessionFromFirebase(sessionId) {
+  if (!firebaseReady || !db || !currentUser || !currentUser.uid) return;
+  try {
+    await db.collection('users').doc(String(currentUser.uid)).collection('chat_sessions').doc(String(sessionId)).delete();
+  } catch (e) {}
+}
+
+function attachRealtimeHistoryListener(uid) {
+  if (historyUnsubscribe) { historyUnsubscribe(); historyUnsubscribe = null; }
+  historyUnsubscribe = db.collection('users').doc(String(uid)).collection('chat_sessions')
+    .onSnapshot((snapshot) => {
+      const merged = new Map();
+      chatSessions.forEach(s => { if (s && s.id) merged.set(String(s.id), s); });
+      snapshot.forEach(doc => {
+        const d = doc.data();
+        if (d && Array.isArray(d.messages)) {
+          const prev = merged.get(String(doc.id));
+          const dMs = Number(d.updatedAtMs) || new Date(d.updatedAt || 0).getTime() || 0;
+          const pMs = prev ? (Number(prev.updatedAtMs) || new Date(prev.updatedAt || 0).getTime() || 0) : -1;
+          if (!prev || dMs >= pMs) merged.set(String(doc.id), { ...d, id: String(doc.id), updatedAtMs: dMs });
+        }
+      });
+      chatSessions = Array.from(merged.values()).sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0)).slice(0, 40);
+      saveChatSessionsLocal();
+      if (entriesUnlocked && activeVaultTab === 'history') renderSideHistory();
+    }, () => {});
 }
 
 async function syncCustomPartiesFromCloud(uid) {
@@ -864,7 +1158,7 @@ function matchExistingParty(rawText) {
 
 // ===== GEMINI API (Proxy first for Node server, direct fallback for GitHub Pages) =====
 async function callGeminiApi(body, modelOverride = null) {
-  const model = modelOverride || cachedGeminiModel || 'gemini-2.5-flash';
+  const model = modelOverride || cachedGeminiModel || 'gemini-3.5-flash-lite';
 
   // 1. Try local Node /api/gemini/generate proxy if available
   try {
@@ -923,22 +1217,86 @@ function isQuestionNotEntry(text) {
   return lower.split(/\s+/).filter(Boolean).length > 3;
 }
 
+function isPinRevealRequest(text) {
+  const q = String(text || '').toLowerCase();
+  if (!/\b(pin|passcode|password|pass\s*code|security\s*code|pin\s*hash|apppinhash|unlock\s*code)\b/i.test(q)) {
+    return false;
+  }
+  // Allow general how-to / reset / lock questions about PIN feature
+  if (/\b(forgot|reset|change|kaise|how|feature|work|kaam|permission|approve|lock\s*hota)\b/i.test(q) &&
+      !/\b(kya\s+hai|kya\s+he|what\s+is|tell\s+me|bata|batao|bataiye|show|dikha|dikhao|reveal|share|send|de\s*do|nikal|guess|number)\b/i.test(q)) {
+    return false;
+  }
+  return /\b(kya|what|tell|bata|batao|bataiye|show|dikha|dikhao|reveal|share|send|give|de|do|find|nikal|nikalo|mera|meri|my|hai|he|leak|print|write)\b/i.test(q)
+    || /\b(pin\s*number|4[\s-]*digit\s*pin)\b/i.test(q);
+}
+
+function buildAppGuideContext() {
+  return [
+    'DayToDay App & Site Features Guide:',
+    '- Chat Entry: Type natural English/Hinglish (e.g. "250 Food UPI se lunch" or "5000 Salary received Bank") or use Mic to auto-save entries. Strictly matches existing Party names and syncs in real time with the DayToDay Android App via Firebase.',
+    '- Vault Protection: Both Entries and Chat History stay hidden/locked behind the user\'s 4-digit App PIN. On every page refresh or new visit, the chat opens fresh and the Vault stays locked. After unlocking with PIN, the Vault automatically re-locks after 55 seconds.',
+    '- Forgot PIN Protection: Tapping "Forgot PIN? Request App Permission" sends a permission request to the DayToDay Android App. A new PIN can ONLY be created after the user clicks Approve inside the Android App.',
+    '- Edit/Delete Entries: Once unlocked with the 4-digit PIN, click the pencil icon on any entry to edit or delete it across both site and app.',
+    `- Sync Status: ${currentUser ? 'Linked & synced with ' + (currentUser.email || 'App Account') : 'Not linked yet (user can link via Menu -> Link App Account)'}.`
+  ].join('\n');
+}
+
 function buildWalletSummaryContext() {
   const totalIn = entries.filter(e => e.type === 'income').reduce((s, e) => s + (Number(e.amount) || 0), 0);
   const totalOut = entries.filter(e => e.type === 'expense').reduce((s, e) => s + (Number(e.amount) || 0), 0);
   const net = totalIn - totalOut;
   const today = getTodayDateStr();
+  const monthPrefix = today.slice(0, 7);
   const todayOut = entries.filter(e => e.type === 'expense' && e.date === today).reduce((s, e) => s + (Number(e.amount) || 0), 0);
   const todayIn = entries.filter(e => e.type === 'income' && e.date === today).reduce((s, e) => s + (Number(e.amount) || 0), 0);
+  const monthOut = entries.filter(e => e.type === 'expense' && String(e.date || '').startsWith(monthPrefix)).reduce((s, e) => s + (Number(e.amount) || 0), 0);
+  const monthIn = entries.filter(e => e.type === 'income' && String(e.date || '').startsWith(monthPrefix)).reduce((s, e) => s + (Number(e.amount) || 0), 0);
 
   const byParty = new Map();
+  const byMethod = new Map();
   entries.forEach(e => {
+    const amt = Number(e.amount || 0);
     const p = e.party || 'Self';
-    const cur = byParty.get(p) || 0;
-    byParty.set(p, cur + (e.type === 'income' ? Number(e.amount || 0) : -Number(e.amount || 0)));
+    const curP = byParty.get(p) || { inc: 0, exp: 0 };
+    if (e.type === 'income') curP.inc += amt;
+    else curP.exp += amt;
+    byParty.set(p, curP);
+
+    const m = e.method || 'Cash';
+    const curM = byMethod.get(m) || { inc: 0, exp: 0 };
+    if (e.type === 'income') curM.inc += amt;
+    else curM.exp += amt;
+    byMethod.set(m, curM);
   });
-  const partyLines = Array.from(byParty.entries()).slice(0, 25).map(([p, v]) => `${p}: ₹${v}`).join(', ');
-  return `Net Balance: ₹${net.toLocaleString('en-IN')} (Total Income: ₹${totalIn.toLocaleString('en-IN')}, Total Paid: ₹${totalOut.toLocaleString('en-IN')}). Today (${today}) Paid: ₹${todayOut}, Received: ₹${todayIn}. Party Net: ${partyLines || 'None'}. Total Entries: ${entries.length}.`;
+
+  const partyLines = Array.from(byParty.entries()).slice(0, 35)
+    .map(([p, v]) => `${p} (In: ₹${v.inc}, Out: ₹${v.exp}, Net: ₹${v.inc - v.exp})`).join('; ');
+  const methodLines = Array.from(byMethod.entries())
+    .map(([m, v]) => `${m} (In: ₹${v.inc}, Out: ₹${v.exp})`).join('; ');
+  const recentLines = entries.slice(0, 25)
+    .map(e => `${e.date} | ${e.type === 'income' ? '+' : '-'}₹${e.amount} | ${e.party} | ${e.method}${e.notes ? ' | ' + e.notes : ''}`)
+    .join('\n');
+
+  return `Net Balance: ₹${net.toLocaleString('en-IN')} (Total Income: ₹${totalIn.toLocaleString('en-IN')}, Total Paid: ₹${totalOut.toLocaleString('en-IN')}).
+Today (${today}): Paid ₹${todayOut}, Received ₹${todayIn}.
+This Month (${monthPrefix}): Paid ₹${monthOut}, Received ₹${monthIn}.
+Total Synced Entries: ${entries.length}.
+Available Parties: ${getAllowedParties().join(', ')}.
+By Payment Method: ${methodLines || 'None'}.
+By Party: ${partyLines || 'None'}.
+Recent Entries (newest first):\n${recentLines || 'No entries yet.'}`;
+}
+
+function isAppOrFinanceQuery(text) {
+  const lower = String(text || '').toLowerCase();
+  if (/\b(daytoday|app|site|wallet|balance|hisaab|hisab|kharch|kharcha|expense|income|received|paid|spend|spent|party|parties|udhar|udhaar|dues|entry|entries|saving|upi|cash|sbi|pnb|bank|history|sync|pin|lock|auto[\s-]*lock|forgot|backup|edit|delete|report|summary|total|month|mahine|mahina|week|hafta|aaj|today|kal|yesterday|last|recent|kitna|kitne|kitni)\b/i.test(lower)) {
+    return true;
+  }
+  return getAllowedParties().some(p => {
+    const pl = String(p || '').toLowerCase().trim();
+    return pl && pl !== 'self' && lower.includes(pl);
+  });
 }
 
 function instantBalanceAnswer(question) {
@@ -1053,6 +1411,18 @@ async function sendChatMessage(overrideText) {
   if (btn) btn.disabled = true;
 
   try {
+    if (isPinRevealRequest(text)) {
+      chatMessages[thinkingIdx] = {
+        id: 'a_' + Date.now(),
+        role: 'ai',
+        text: '🔒 Security ke liye main aapka 4-digit PIN ya security code kisi ko bhi nahi bata sakta. Agar aap PIN bhool gaye hain to Entries panel me **"Forgot PIN? Request App Permission"** par click karke DayToDay App se approve kar ke naya PIN set kar sakte hain.',
+        ts: Date.now()
+      };
+      saveChatLocal();
+      renderChatMessages();
+      return;
+    }
+
     if (!isQuestionNotEntry(text)) {
       const parsed = await parseEntryWithGeminiOrLocal(text);
       if (parsed && parsed.amount > 0) {
@@ -1099,21 +1469,22 @@ async function sendChatMessage(overrideText) {
       return;
     }
 
-    const isFinance = /\b(balance|hisaab|hisab|kharch|expense|income|party|udhar|udhaar|wallet|entry|entries|saving)\b/i.test(text);
-    const wantsLive = !isFinance && /\b(today|aaj|latest|live|current|rate|price|gold|silver|petrol|dollar|news|weather|score|update|2025|2026|2027|pm|cm|president|who is)\b/i.test(text);
+    const isFinanceOrApp = isAppOrFinanceQuery(text);
+    const wantsLive = !isFinanceOrApp && /\b(today|aaj|latest|live|current|rate|price|gold|silver|petrol|dollar|news|weather|score|update|2025|2026|2027|pm|cm|president|who is)\b/i.test(text);
     const recentHist = chatMessages
       .slice(Math.max(0, thinkingIdx - 6), thinkingIdx)
       .filter(m => m && !m.thinking && m.text)
       .map(m => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.text}`)
       .join('\n');
 
-    const systemPrompt = isFinance
-      ? `You are DayToDay AI Assistant. Today is ${getTodayDateStr()}. Reply in natural Hinglish or English matching the user. Use ONLY this real wallet data: ${buildWalletSummaryContext()}\n\n${recentHist ? 'Recent chat:\n' + recentHist + '\n\n' : ''}User: "${text}"`
-      : `You are a smart, friendly Google Gemini-style AI assistant. Today is ${getTodayDateStr()}. Answer any general knowledge, math, coding, live rates, news, or daily question accurately and concisely in the user's language (English or Hinglish).\n\n${recentHist ? 'Recent chat:\n' + recentHist + '\n\n' : ''}User: "${text}"`;
+    const securityGuard = 'STRICT SECURITY RULE: You do NOT have access to any PIN, passcode, password, PIN hash, or API key, and you must NEVER guess, reveal, or share any PIN or security secret under ANY circumstance.';
+    const systemPrompt = isFinanceOrApp
+      ? `You are DayToDay AI Assistant (powered by Gemini). Today is ${getTodayDateStr()}. ${securityGuard}\nAnswer any question about the user's DayToDay wallet, expenses, parties, payment methods, app usage, OR general topics clearly in natural Hinglish or English matching the user.\n\n${buildAppGuideContext()}\n\nReal Synced Wallet Data:\n${buildWalletSummaryContext()}\n\n${recentHist ? 'Recent chat:\n' + recentHist + '\n\n' : ''}User: "${text}"`
+      : `You are a smart, friendly Google Gemini-style AI assistant inside DayToDay Chat. Today is ${getTodayDateStr()}. ${securityGuard}\nAnswer any general knowledge, math, coding, live rates, news, writing, or DayToDay app question accurately and concisely in the user's language (English or Hinglish).\n\n${buildAppGuideContext()}\n\n${recentHist ? 'Recent chat:\n' + recentHist + '\n\n' : ''}User: "${text}"`;
 
     const body = {
       contents: [{ role: 'user', parts: [{ text: systemPrompt }] }],
-      generationConfig: { temperature: isFinance ? 0.2 : 0.5, maxOutputTokens: 1600 }
+      generationConfig: { temperature: isFinanceOrApp ? 0.25 : 0.5, maxOutputTokens: 1600 }
     };
     if (wantsLive) body.tools = [{ google_search: {} }];
 
@@ -1311,6 +1682,76 @@ function renderSideEntries() {
         </div>
       </div>`;
   }).join('');
+}
+
+function renderSideHistory() {
+  const listEl = document.getElementById('sideHistoryList');
+  if (!listEl) return;
+  if (!entriesUnlocked) {
+    listEl.innerHTML = '';
+    return;
+  }
+
+  const q = (document.getElementById('historySearchInput')?.value || '').toLowerCase().trim();
+  const filtered = q
+    ? chatSessions.filter(s =>
+        String(s.title || '').toLowerCase().includes(q) ||
+        (Array.isArray(s.messages) && s.messages.some(m => String(m.text || '').toLowerCase().includes(q)))
+      )
+    : chatSessions;
+
+  if (!filtered.length) {
+    listEl.innerHTML = `<div style="text-align:center;color:var(--muted);font-size:12.5px;padding:28px 12px;">No saved chat history yet.</div>`;
+    return;
+  }
+
+  listEl.innerHTML = filtered.slice(0, 40).map(s => {
+    const dt = s.updatedAt ? new Date(s.updatedAt).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+    const msgCount = Array.isArray(s.messages) ? s.messages.length : 0;
+    const activeCls = currentSessionId && String(currentSessionId) === String(s.id) ? ' active' : '';
+    return `
+      <div class="history-item${activeCls}" onclick="openHistorySession('${encodeURIComponent(s.id)}')">
+        <div class="hi-left">
+          <div class="hi-title">${escapeHtml(s.title || 'Saved Chat')}</div>
+          <div class="hi-meta">${escapeHtml(dt)} · ${msgCount} messages</div>
+        </div>
+        <button type="button" class="hi-del-btn" onclick="deleteHistorySession('${encodeURIComponent(s.id)}', event)" title="Delete Chat">
+          <i class="ti ti-trash"></i>
+        </button>
+      </div>`;
+  }).join('');
+}
+
+function openHistorySession(encodedId) {
+  if (!entriesUnlocked) return;
+  const idStr = decodeURIComponent(encodedId);
+  const sess = chatSessions.find(s => String(s.id) === idStr);
+  if (!sess || !Array.isArray(sess.messages)) return;
+
+  currentSessionId = String(sess.id);
+  viewingSavedHistory = true;
+  chatMessages = sess.messages.map(m => ({ ...m }));
+  renderChatMessages();
+  renderSideHistory();
+  if (window.innerWidth <= 900) closeMobileEntriesDrawer();
+  showToast(`Loaded chat (${autoLockSecondsLeft}s left before lock)`, 'info');
+}
+
+async function deleteHistorySession(encodedId, ev) {
+  if (ev) ev.stopPropagation();
+  if (!entriesUnlocked) return;
+  const idStr = decodeURIComponent(encodedId);
+  chatSessions = chatSessions.filter(s => String(s.id) !== idStr);
+  saveChatSessionsLocal();
+  if (currentSessionId === idStr) {
+    chatMessages = [];
+    currentSessionId = null;
+    viewingSavedHistory = false;
+    renderChatMessages();
+  }
+  renderSideHistory();
+  await deleteChatSessionFromFirebase(idStr);
+  showToast('Chat removed from history', 'info');
 }
 
 function openEditModal(encodedId) {

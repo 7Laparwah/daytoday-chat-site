@@ -56,11 +56,19 @@
         </div>
       </button>
 
-      <button type="button" class="menu-row-btn" onclick="closeMenuDrawer(); focusEntriesPanel();">
+      <button type="button" class="menu-row-btn" onclick="closeMenuDrawer(); focusEntriesPanel('entries');">
         <div class="mrb-ico gold"><i class="ti ti-shield-lock" id="menuEntriesIcon"></i></div>
         <div class="mrb-text">
           <strong>Entries (PIN Locked)</strong>
           <span id="menuEntriesSub">0 synced · Enter PIN to view</span>
+        </div>
+      </button>
+
+      <button type="button" class="menu-row-btn" onclick="closeMenuDrawer(); focusEntriesPanel('history');">
+        <div class="mrb-ico pink"><i class="ti ti-history" id="menuHistoryIcon"></i></div>
+        <div class="mrb-text">
+          <strong>Chat History (PIN Locked)</strong>
+          <span id="menuHistorySub">0 saved · Enter PIN to view</span>
         </div>
       </button>
 
@@ -113,14 +121,15 @@
       <div class="entries-pane-header">
         <div class="ep-title-row">
           <i class="ti ti-shield-lock" id="epHeaderIcon"></i>
-          <span>Entries</span>
+          <span id="epHeaderTitle">Vault</span>
           <span class="ep-count-pill" id="epCountPill">0</span>
+          <span class="ep-autolock-pill" id="autoLockBadge" style="display:none;" title="Auto-locks 55s after PIN unlock">55s</span>
         </div>
         <div class="ep-header-btns">
           <button type="button" class="icon-btn-sm" id="epSyncBtn" onclick="manualSyncNow()" title="Sync with Firebase" style="display:none;">
             <i class="ti ti-refresh"></i>
           </button>
-          <button type="button" class="lock-now-btn" id="lockEntriesBtn" onclick="lockEntriesPanel()" style="display:none;" title="Hide &amp; Lock Entries">
+          <button type="button" class="lock-now-btn" id="lockEntriesBtn" onclick="lockEntriesPanel()" style="display:none;" title="Hide &amp; Lock Entries &amp; History">
             <i class="ti ti-lock"></i> Lock
           </button>
           <button type="button" class="icon-btn-sm mobile-only-close" onclick="closeMobileEntriesDrawer()" aria-label="Close panel">
@@ -189,27 +198,49 @@
 
       <!-- UNLOCKED STATE -->
       <div class="entries-unlocked-view" id="entriesUnlockedView" style="display:none;">
-        <div class="ep-summary-grid">
-          <div class="ep-stat-card net">
-            <span class="lbl">Balance</span>
-            <strong id="epNetBalance">₹0</strong>
-          </div>
-          <div class="ep-stat-card inc">
-            <span class="lbl">Received</span>
-            <strong id="epTotalInc">+₹0</strong>
-          </div>
-          <div class="ep-stat-card exp">
-            <span class="lbl">Paid</span>
-            <strong id="epTotalExp">-₹0</strong>
-          </div>
+        <div class="ep-tabs-bar">
+          <button type="button" class="ep-tab-btn active" id="tabBtnEntries" onclick="switchVaultTab('entries')">
+            <i class="ti ti-wallet"></i> Entries <span class="ep-tab-badge" id="tabEntriesCount">0</span>
+          </button>
+          <button type="button" class="ep-tab-btn" id="tabBtnHistory" onclick="switchVaultTab('history')">
+            <i class="ti ti-history"></i> History <span class="ep-tab-badge" id="tabHistoryCount">0</span>
+          </button>
         </div>
 
-        <div class="ep-search-wrap">
-          <i class="ti ti-search"></i>
-          <input type="text" id="entriesSearchInput" placeholder="Search party, notes or method..." oninput="renderSideEntries()" autocomplete="off" />
+        <div class="ep-tab-body" id="entriesTabBody">
+          <div class="ep-summary-grid">
+            <div class="ep-stat-card net">
+              <span class="lbl">Balance</span>
+              <strong id="epNetBalance">₹0</strong>
+            </div>
+            <div class="ep-stat-card inc">
+              <span class="lbl">Received</span>
+              <strong id="epTotalInc">+₹0</strong>
+            </div>
+            <div class="ep-stat-card exp">
+              <span class="lbl">Paid</span>
+              <strong id="epTotalExp">-₹0</strong>
+            </div>
+          </div>
+
+          <div class="ep-search-wrap">
+            <i class="ti ti-search"></i>
+            <input type="text" id="entriesSearchInput" placeholder="Search party, notes or method..." oninput="renderSideEntries()" autocomplete="off" />
+          </div>
+
+          <div class="ep-entries-list" id="sideEntriesList"></div>
         </div>
 
-        <div class="ep-entries-list" id="sideEntriesList"></div>
+        <div class="ep-tab-body" id="historyTabBody" style="display:none;">
+          <div class="ep-history-note">
+            <i class="ti ti-shield-lock"></i> Saved chats stay hidden behind your PIN &amp; auto-lock in 55s.
+          </div>
+          <div class="ep-search-wrap">
+            <i class="ti ti-search"></i>
+            <input type="text" id="historySearchInput" placeholder="Search saved chats..." oninput="renderSideHistory()" autocomplete="off" />
+          </div>
+          <div class="ep-entries-list" id="sideHistoryList"></div>
+        </div>
       </div>
     </aside>
   </main>

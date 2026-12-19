@@ -452,3 +452,55 @@ html, body {
   }
   .entries-pane.open { transform: translateX(0); }
 }
+
+.ep-autolock-pill {
+  font-size: 11px; font-weight: 800; padding: 2px 8px; border-radius: 999px;
+  background: rgba(16,185,129,0.16); border: 1px solid rgba(16,185,129,0.35);
+  color: var(--green); font-variant-numeric: tabular-nums;
+}
+.ep-autolock-pill.warn {
+  background: rgba(244,63,94,0.16); border-color: rgba(244,63,94,0.45); color: var(--red);
+}
+
+.ep-tabs-bar {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 6px;
+  padding: 10px 12px 4px;
+}
+.ep-tab-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  padding: 8px 10px; border-radius: 11px;
+  border: 1px solid var(--border); background: var(--surface-2); color: var(--muted);
+  font-size: 12.5px; font-weight: 700; cursor: pointer; font-family: inherit;
+  transition: all 0.18s ease;
+}
+.ep-tab-btn.active {
+  background: rgba(139,92,246,0.18); border-color: rgba(139,92,246,0.5); color: var(--text);
+}
+.ep-tab-badge {
+  font-size: 10.5px; padding: 1px 6px; border-radius: 999px;
+  background: rgba(148,163,184,0.18); color: var(--text);
+}
+.ep-tab-body { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
+.ep-history-note {
+  margin: 8px 12px 8px; padding: 8px 10px; border-radius: 10px;
+  background: rgba(139,92,246,0.1); border: 1px solid rgba(139,92,246,0.28);
+  font-size: 11px; color: var(--muted); display: flex; align-items: center; gap: 6px;
+}
+.ep-history-note i { color: var(--accent-2); font-size: 14px; }
+
+.history-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 11px 12px; border-radius: 14px; background: var(--surface-2);
+  border: 1px solid var(--border); cursor: pointer;
+  transition: border-color 0.18s ease, transform 0.14s ease;
+}
+.history-item:hover { border-color: rgba(139,92,246,0.45); }
+.history-item.active { border-color: var(--accent-2); background: rgba(56,189,248,0.09); }
+.hi-left { min-width: 0; flex: 1; }
+.hi-title { font-size: 13px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hi-meta { font-size: 11px; color: var(--muted); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hi-del-btn {
+  width: 28px; height: 28px; border-radius: 8px; border: 1px solid var(--border);
+  background: var(--surface); color: var(--red); flex-shrink: 0;
+  display: inline-flex; align-items: center; justify-content: center; cursor: pointer; font-size: 13px;
+}
