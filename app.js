@@ -441,6 +441,59 @@ function closeAuthModal() {
   document.getElementById('authModal').style.display = 'none';
 }
 
+let gsiInitRetryCount = 0;
+function initGoogleSignInButton() {
+  const holder = document.getElementById('googleSignInContainer');
+  if (!holder) return;
+
+  if (window.google && google.accounts && google.accounts.id && CFG.googleClientId) {
+    try {
+      if (!window.__gsiInitialized) {
+        google.accounts.id.initialize({
+          client_id: CFG.googleClientId,
+          callback: handleGoogleCredentialResponse
+        });
+        window.__gsiInitialized = true;
+      }
+      holder.innerHTML = '';
+      google.accounts.id.renderButton(holder, {
+        theme: document.documentElement.getAttribute('data-theme') === 'light' ? 'outline' : 'filled_black',
+        size: 'large',
+        width: 310,
+        text: 'continue_with'
+      });
+      return;
+    } catch (e) {}
+  }
+
+  holder.innerHTML = `<button type="button" class="btn-primary full-w" onclick="signInWithGooglePopup()"><i class="ti ti-brand-google"></i> Continue with Google</button>`;
+  if (gsiInitRetryCount < 3) {
+    gsiInitRetryCount += 1;
+    setTimeout(initGoogleSignInButton, 1200);
+  }
+}
+
+async function signInWithGooglePopup() {
+  const errEl = document.getElementById('authErrorMsg');
+  if (errEl) errEl.textContent = '';
+  try {
+    if (!firebaseReady || !firebase.auth) throw new Error('Firebase Auth is not ready yet.');
+    const provider = new firebase.auth.GoogleAuthProvider();
+    const result = await firebase.auth().signInWithPopup(provider);
+    const subId = (result.additionalUserInfo && result.additionalUserInfo.profile && result.additionalUserInfo.profile.sub)
+      || (result.user && result.user.providerData && result.user.providerData[0] && result.user.providerData[0].uid)
+      || null;
+    if (subId) {
+      activeGoogleSubUid = String(subId);
+      localStorage.setItem('daytoday_site_google_sub', activeGoogleSubUid);
+    }
+    closeAuthModal();
+    showToast('Linked & syncing with DayToDay App ✓', 'success');
+  } catch (e) {
+    if (errEl) errEl.textContent = e && e.message ? e.message : 'Google Sign-In failed';
+  }
+}
+
 async function handleGoogleCredentialResponse(response) {
   const errEl = document.getElementById('authErrorMsg');
   if (errEl) errEl.textContent = '';
