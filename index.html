@@ -19,9 +19,35 @@
   <script src="app.js" defer></script>
 </head>
 <body>
+  <!-- Animated Colorful Wave Loading Screen -->
+  <div class="wave-loader-screen" id="waveLoaderScreen" aria-label="Loading DayToDay">
+    <div class="wave-loader-center">
+      <div class="wave-orb">
+        <i class="ti ti-sparkles"></i>
+      </div>
+      <div class="wave-brand">DayToDay</div>
+      <div class="wave-sub" id="waveLoaderSub">Syncing workspace...</div>
+      <div class="wave-bars" aria-hidden="true">
+        <span></span><span></span><span></span><span></span><span></span>
+      </div>
+    </div>
+    <div class="wave-layers" aria-hidden="true">
+      <svg class="wave-svg wave-1" viewBox="0 0 1440 220" preserveAspectRatio="none">
+        <path d="M0,128 C240,210 480,40 720,120 C960,200 1200,50 1440,128 L1440,220 L0,220 Z"></path>
+      </svg>
+      <svg class="wave-svg wave-2" viewBox="0 0 1440 220" preserveAspectRatio="none">
+        <path d="M0,150 C300,60 600,220 900,120 C1140,40 1320,170 1440,130 L1440,220 L0,220 Z"></path>
+      </svg>
+      <svg class="wave-svg wave-3" viewBox="0 0 1440 220" preserveAspectRatio="none">
+        <path d="M0,170 C280,100 560,200 840,145 C1120,90 1300,185 1440,155 L1440,220 L0,220 Z"></path>
+      </svg>
+    </div>
+  </div>
+
   <div class="ambient-bg" aria-hidden="true">
     <div class="aurora-blob blob-1"></div>
     <div class="aurora-blob blob-2"></div>
+    <div class="aurora-blob blob-3"></div>
     <div class="dot-grid"></div>
   </div>
 
@@ -208,24 +234,65 @@
         </div>
 
         <div class="ep-tab-body" id="entriesTabBody">
-          <div class="ep-summary-grid">
-            <div class="ep-stat-card net">
-              <span class="lbl">Balance</span>
-              <strong id="epNetBalance">₹0</strong>
+          <!-- App-Style Net Worth + Receive | Payment Card -->
+          <div class="app-summary-card">
+            <div class="asc-networth-row">
+              <div class="asc-nw-label">Net worth</div>
+              <div class="asc-nw-val" id="epNetBalance">₹0</div>
             </div>
-            <div class="ep-stat-card inc">
-              <span class="lbl">Received</span>
-              <strong id="epTotalInc">+₹0</strong>
-            </div>
-            <div class="ep-stat-card exp">
-              <span class="lbl">Paid</span>
-              <strong id="epTotalExp">-₹0</strong>
+            <div class="asc-divider"></div>
+            <div class="asc-dual-grid">
+              <div class="asc-dual-col inc">
+                <div class="asc-dir-badge inc"><i class="ti ti-arrow-down-left"></i></div>
+                <div class="asc-dir-label inc">Receive</div>
+                <div class="asc-dir-val" id="epTotalInc">₹0</div>
+              </div>
+              <div class="asc-vsep"></div>
+              <div class="asc-dual-col exp">
+                <div class="asc-dir-badge exp"><i class="ti ti-arrow-up-right"></i></div>
+                <div class="asc-dir-label exp">Payment</div>
+                <div class="asc-dir-val" id="epTotalExp">₹0</div>
+              </div>
             </div>
           </div>
 
-          <div class="ep-search-wrap">
+          <!-- Entries Header + Icons -->
+          <div class="entries-section-head">
+            <h3 class="entries-display-title">Entries</h3>
+            <div class="entries-head-actions">
+              <button type="button" class="ep-circle-btn" id="entriesSearchToggleBtn" onclick="toggleEntriesSearchBar()" title="Search entries">
+                <i class="ti ti-search"></i>
+              </button>
+              <button type="button" class="ep-circle-btn" id="entriesDateBtn" onclick="toggleEntriesDateBar()" title="Filter by Date">
+                <i class="ti ti-calendar-event"></i>
+              </button>
+              <button type="button" class="ep-circle-btn" onclick="resetEntriesFilters()" title="Reset Filters">
+                <i class="ti ti-adjustments-horizontal"></i>
+              </button>
+            </div>
+          </div>
+
+          <!-- Filter Pills: All | Payment | Received | Date -->
+          <div class="entries-filter-pills">
+            <button type="button" class="ef-pill active" data-filter="all" onclick="setEntriesTypeFilter('all')">All</button>
+            <button type="button" class="ef-pill" data-filter="expense" onclick="setEntriesTypeFilter('expense')">Payment</button>
+            <button type="button" class="ef-pill" data-filter="income" onclick="setEntriesTypeFilter('income')">Received</button>
+            <button type="button" class="ef-pill icon-pill" id="entriesCalPillBtn" onclick="toggleEntriesDateBar()" title="Date Filter">
+              <i class="ti ti-calendar"></i>
+            </button>
+          </div>
+
+          <!-- Collapsible Search & Date Inputs -->
+          <div class="ep-search-wrap" id="entriesSearchWrap" style="display:none;">
             <i class="ti ti-search"></i>
             <input type="text" id="entriesSearchInput" placeholder="Search party, notes or method..." oninput="renderSideEntries()" autocomplete="off" />
+            <button type="button" class="ep-clear-mini" onclick="document.getElementById('entriesSearchInput').value=''; renderSideEntries();" title="Clear"><i class="ti ti-x"></i></button>
+          </div>
+
+          <div class="ep-search-wrap" id="entriesDateWrap" style="display:none;">
+            <i class="ti ti-calendar"></i>
+            <input type="date" id="entriesDateFilter" onchange="renderSideEntries()" />
+            <button type="button" class="ep-clear-mini" onclick="document.getElementById('entriesDateFilter').value=''; renderSideEntries();" title="Clear Date"><i class="ti ti-x"></i></button>
           </div>
 
           <div class="ep-entries-list" id="sideEntriesList"></div>

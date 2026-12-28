@@ -43,9 +43,17 @@ let pinMode = 'verify';
 let pinCreateFirst = '';
 let editingEntryId = null;
 let editingEntryType = 'expense';
+let entriesTypeFilter = 'all';
 let cachedGeminiModel = 'gemini-3.5-flash-lite';
 let recognition = null;
 let voiceListening = false;
+
+function hideWaveLoader() {
+  const el = document.getElementById('waveLoaderScreen');
+  if (el && !el.classList.contains('hidden')) {
+    el.classList.add('hidden');
+  }
+}
 
 document.addEventListener('DOMContentLoaded', () => {
   initTheme();
@@ -60,7 +68,9 @@ document.addEventListener('DOMContentLoaded', () => {
   refreshMenuSubtitles();
   initFirebaseApp();
   setTimeout(initGoogleSignInButton, 800);
+  setTimeout(hideWaveLoader, 700);
 });
+window.addEventListener('load', () => setTimeout(hideWaveLoader, 450));
 
 function initTheme() {
   const saved = localStorage.getItem(LS_KEYS.theme) || 'dark';
@@ -1637,27 +1647,135 @@ function toggleVoiceInput() {
 }
 
 // ===== UNLOCKED SIDE ENTRIES & EDIT MODAL =====
+function setEntriesTypeFilter(filter) {
+  entriesTypeFilter = ['expense', 'income'].includes(filter) ? filter : 'all';
+  document.querySelectorAll('.entries-filter-pills .ef-pill[data-filter]').forEach(btn => {
+    btn.classList.toggle('active', btn.getAttribute('data-filter') === entriesTypeFilter);
+  });
+  renderSideEntries();
+}
+
+function toggleEntriesSearchBar() {
+  const wrap = document.getElementById('entriesSearchWrap');
+  if (!wrap) return;
+  const open = wrap.style.display === 'none';
+  wrap.style.display = open ? 'flex' : 'none';
+  if (open) setTimeout(() => document.getElementById('entriesSearchInput')?.focus(), 60);
+}
+
+function toggleEntriesDateBar() {
+  const wrap = document.getElementById('entriesDateWrap');
+  if (!wrap) return;
+  const open = wrap.style.display === 'none';
+  wrap.style.display = open ? 'flex' : 'none';
+  if (open) setTimeout(() => document.getElementById('entriesDateFilter')?.focus(), 60);
+}
+
+function resetEntriesFilters() {
+  entriesTypeFilter = 'all';
+  const s = document.getElementById('entriesSearchInput');
+  const d = document.getElementById('entriesDateFilter');
+  if (s) s.value = '';
+  if (d) d.value = '';
+  const sw = document.getElementById('entriesSearchWrap');
+  const dw = document.getElementById('entriesDateWrap');
+  if (sw) sw.style.display = 'none';
+  if (dw) dw.style.display = 'none';
+  setEntriesTypeFilter('all');
+}
+
+function getPartyIconMeta(party, type) {
+  const p = String(party || '').toLowerCase();
+  if (/food|chai|tea|hotel|khana|lunch|dinner/.test(p)) return { cls: 'food', ico: 'ti-tools-kitchen-2' };
+  if (/auto|car|bike|petrol|fuel|travel/.test(p)) return { cls: 'auto', ico: 'ti-car' };
+  if (/med|pill|pharma|doctor|clinic|hosp/.test(p)) return { cls: 'med', ico: 'ti-pill' };
+  if (/ghar|home|rent|bijli/.test(p)) return { cls: 'home', ico: 'ti-home' };
+  if (/salary|income|dividend|intt|bank|mutual|groww|invest/.test(p)) return { cls: 'salary', ico: 'ti-wallet' };
+  return { cls: type === 'income' ? 'person-inc' : 'person', ico: 'ti-user' };
+}
+
+function formatDateGroupLabel(dateStr) {
+  if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return dateStr || 'Other';
+  const todayStr = getTodayDateStr();
+  const yDate = new Date();
+  yDate.setDate(yDate.getDate() - 1);
+  const yStr = `${yDate.getFullYear()}-${String(yDate.getMonth() + 1).padStart(2, '0')}-${String(yDate.getDate()).padStart(2, '0')}`;
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  const shortFmt = dt.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' });
+  if (dateStr === todayStr) return `Today, ${shortFmt}`;
+  if (dateStr === yStr) return `Yesterday, ${shortFmt}`;
+  return dt.getFullYear() !== new Date().getFullYear()
+    ? dt.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })
+    : shortFmt;
+}
+
+function formatEntryTimeLabel(e) {
+  if (e && e.time) return String(e.time).toLowerCase();
+  const raw = e && (e.timestamp || e.savedAt || e.updatedAt);
+  if (!raw) return '';
+  const dt = new Date(raw);
+  if (isNaN(dt.getTime())) return '';
+  return dt.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true }).toLowerCase();
+}
+
+function getEntrySortMs(e) {
+  const datePart = /^\d{4}-\d{2}-\d{2}$/.test(e.date || '') ? e.date : '1970-01-01';
+  const tsMs = new Date(e.timestamp || e.savedAt || e.updatedAt || (datePart + 'T00:00:00')).getTime();
+  return { datePart, tsMs: Number.isFinite(tsMs) ? tsMs : 0 };
+}
+
 function renderSideEntries() {
   if (!entriesUnlocked) return;
 
   const totalIn = entries.filter(e => e.type === 'income').reduce((s, e) => s + (Number(e.amount) || 0), 0);
   const totalOut = entries.filter(e => e.type === 'expense').reduce((s, e) => s + (Number(e.amount) || 0), 0);
   const net = totalIn - totalOut;
-  const fmt = (n) => `₹${Math.abs(Math.round(n * 100) / 100).toLocaleString('en-IN')}`;
+  const fmtAmt = (n) => `₹${Math.abs(Math.round(n * 100) / 100).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
 
-  document.getElementById('epNetBalance').textContent = `${net < 0 ? '-' : ''}${fmt(net)}`;
-  document.getElementById('epTotalInc').textContent = `+${fmt(totalIn)}`;
-  document.getElementById('epTotalExp').textContent = `-${fmt(totalOut)}`;
+  const nwEl = document.getElementById('epNetBalance');
+  const incEl = document.getElementById('epTotalInc');
+  const expEl = document.getElementById('epTotalExp');
+  if (nwEl) nwEl.textContent = `${net < 0 ? '-' : ''}${fmtAmt(net)}`;
+  if (incEl) incEl.textContent = fmtAmt(totalIn);
+  if (expEl) expEl.textContent = fmtAmt(totalOut);
+
+  // Compute chronological running balance after every entry
+  const chrono = [...entries].sort((a, b) => {
+    const ka = getEntrySortMs(a);
+    const kb = getEntrySortMs(b);
+    if (ka.datePart !== kb.datePart) return ka.datePart.localeCompare(kb.datePart);
+    return ka.tsMs - kb.tsMs;
+  });
+  const runningBalMap = new Map();
+  let running = 0;
+  chrono.forEach(e => {
+    const amt = Number(e.amount) || 0;
+    running += e.type === 'income' ? amt : -amt;
+    runningBalMap.set(String(e.id), Math.round(running * 100) / 100);
+  });
 
   const q = (document.getElementById('entriesSearchInput')?.value || '').toLowerCase().trim();
-  const filtered = q
-    ? entries.filter(e =>
-        String(e.party || '').toLowerCase().includes(q) ||
-        String(e.notes || '').toLowerCase().includes(q) ||
-        String(e.method || '').toLowerCase().includes(q) ||
-        String(e.amount || '').includes(q)
-      )
-    : entries;
+  const dateFilter = (document.getElementById('entriesDateFilter')?.value || '').trim();
+  const filtered = [...entries]
+    .sort((a, b) => {
+      const ka = getEntrySortMs(a);
+      const kb = getEntrySortMs(b);
+      if (kb.datePart !== ka.datePart) return kb.datePart.localeCompare(ka.datePart);
+      return kb.tsMs - ka.tsMs;
+    })
+    .filter(e => {
+      if (entriesTypeFilter !== 'all' && e.type !== entriesTypeFilter) return false;
+      if (dateFilter && String(e.date || '') !== dateFilter) return false;
+      if (q) {
+        const hit = String(e.party || '').toLowerCase().includes(q) ||
+          String(e.notes || '').toLowerCase().includes(q) ||
+          String(e.method || '').toLowerCase().includes(q) ||
+          String(e.amount || '').includes(q);
+        if (!hit) return false;
+      }
+      return true;
+    });
 
   const listEl = document.getElementById('sideEntriesList');
   if (!listEl) return;
@@ -1666,21 +1784,48 @@ function renderSideEntries() {
     return;
   }
 
-  listEl.innerHTML = filtered.slice(0, 150).map(e => {
-    const isInc = e.type === 'income';
-    return `
-      <div class="entry-item">
-        <div class="ei-left">
-          <div class="ei-party">${escapeHtml(e.party || 'Self')}</div>
-          <div class="ei-meta">${escapeHtml(e.date || '')} · ${escapeHtml(e.method || 'Cash')}${e.notes ? ' · ' + escapeHtml(e.notes) : ''}</div>
-        </div>
-        <div class="ei-right">
-          <div class="ei-amt ${isInc ? 'inc' : 'exp'}">${isInc ? '+' : '-'}₹${Number(e.amount || 0).toLocaleString('en-IN')}</div>
-          <button type="button" class="ei-edit-btn" onclick="openEditModal('${encodeURIComponent(e.id)}')" title="Edit Entry">
-            <i class="ti ti-pencil"></i>
-          </button>
-        </div>
-      </div>`;
+  // Group newest-first by date
+  const groups = [];
+  const groupMap = new Map();
+  filtered.slice(0, 180).forEach(e => {
+    const dk = e.date || 'Other';
+    if (!groupMap.has(dk)) {
+      const grp = { dateKey: dk, items: [] };
+      groupMap.set(dk, grp);
+      groups.push(grp);
+    }
+    groupMap.get(dk).items.push(e);
+  });
+
+  listEl.innerHTML = groups.map(g => {
+    const header = `<div class="entry-date-group-label">${escapeHtml(formatDateGroupLabel(g.dateKey))}</div>`;
+    const cards = g.items.map(e => {
+      const isInc = e.type === 'income';
+      const iconMeta = getPartyIconMeta(e.party, e.type);
+      const timeLabel = formatEntryTimeLabel(e);
+      const subText = `${e.method || 'Cash'}${e.notes ? ' • ' + e.notes : ''}`;
+      const bal = runningBalMap.has(String(e.id)) ? runningBalMap.get(String(e.id)) : 0;
+      const balText = `${bal < 0 ? '-' : ''}${fmtAmt(bal)}`;
+      return `
+        <div class="entry-item">
+          <div class="ei-cat-ico ${iconMeta.cls}"><i class="ti ${iconMeta.ico}"></i></div>
+          <div class="ei-left">
+            <div class="ei-party">${escapeHtml(e.party || 'Self')}</div>
+            <div class="ei-sub">${escapeHtml(subText)}</div>
+            ${timeLabel ? `<div class="ei-time">${escapeHtml(timeLabel)}</div>` : ''}
+          </div>
+          <div class="ei-right">
+            <div class="ei-top-row">
+              <div class="ei-amt ${isInc ? 'inc' : 'exp'}">${isInc ? '+ ' : '- '}${fmtAmt(Number(e.amount || 0))}</div>
+              <button type="button" class="ei-dots-btn" onclick="openEditModal('${encodeURIComponent(e.id)}')" title="Edit or Delete Entry">
+                <i class="ti ti-dots-vertical"></i>
+              </button>
+            </div>
+            <div class="ei-bal${bal < 0 ? ' neg' : ''}">Balance: <strong>${escapeHtml(balText)}</strong></div>
+          </div>
+        </div>`;
+    }).join('');
+    return header + cards;
   }).join('');
 }
 
