@@ -68,9 +68,9 @@ document.addEventListener('DOMContentLoaded', () => {
   refreshMenuSubtitles();
   initFirebaseApp();
   setTimeout(initGoogleSignInButton, 800);
-  setTimeout(hideWaveLoader, 700);
+  setTimeout(hideWaveLoader, 1650);
 });
-window.addEventListener('load', () => setTimeout(hideWaveLoader, 450));
+window.addEventListener('load', () => setTimeout(hideWaveLoader, 1450));
 
 function initTheme() {
   const saved = localStorage.getItem(LS_KEYS.theme) || 'dark';

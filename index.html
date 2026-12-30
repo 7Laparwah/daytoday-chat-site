@@ -9,6 +9,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@2.47.0/tabler-icons.min.css" />
   <link rel="stylesheet" href="styles.css" />
+  <script>try{var t=localStorage.getItem('daytoday_site_theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}</script>
 
   <script src="https://accounts.google.com/gsi/client" async defer></script>
   <script src="https://www.gstatic.com/firebasejs/9.15.0/firebase-app-compat.js" defer></script>
@@ -19,28 +20,47 @@
   <script src="app.js" defer></script>
 </head>
 <body>
-  <!-- Animated Colorful Wave Loading Screen -->
-  <div class="wave-loader-screen" id="waveLoaderScreen" aria-label="Loading DayToDay">
-    <div class="wave-loader-center">
-      <div class="wave-orb">
-        <i class="ti ti-sparkles"></i>
+  <!-- Animated Kolam Loading Screen -->
+  <div class="kolam-loader-screen" id="waveLoaderScreen" onclick="hideWaveLoader()" aria-label="Loading DayToDay">
+    <div class="kolam-loader-inner">
+      <div class="kolam-stage">
+        <div class="kolam-halo" aria-hidden="true"></div>
+        <svg class="kolam-svg" viewBox="36 36 368 368" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+          <!-- 25 Pulli Dots (1-3-5-7-5-3-1) -->
+          <g class="kolam-dots">
+            <circle cx="220" cy="220" r="5.5" style="--d:0" />
+            <circle cx="220" cy="176" r="5.5" style="--d:1" />
+            <circle cx="176" cy="220" r="5.5" style="--d:1" />
+            <circle cx="264" cy="220" r="5.5" style="--d:1" />
+            <circle cx="220" cy="264" r="5.5" style="--d:1" />
+            <circle cx="220" cy="132" r="5.5" style="--d:2" />
+            <circle cx="176" cy="176" r="5.5" style="--d:2" />
+            <circle cx="264" cy="176" r="5.5" style="--d:2" />
+            <circle cx="132" cy="220" r="5.5" style="--d:2" />
+            <circle cx="308" cy="220" r="5.5" style="--d:2" />
+            <circle cx="176" cy="264" r="5.5" style="--d:2" />
+            <circle cx="264" cy="264" r="5.5" style="--d:2" />
+            <circle cx="220" cy="308" r="5.5" style="--d:2" />
+            <circle cx="220" cy="88" r="5.5" style="--d:3" />
+            <circle cx="176" cy="132" r="5.5" style="--d:3" />
+            <circle cx="264" cy="132" r="5.5" style="--d:3" />
+            <circle cx="132" cy="176" r="5.5" style="--d:3" />
+            <circle cx="308" cy="176" r="5.5" style="--d:3" />
+            <circle cx="88" cy="220" r="5.5" style="--d:3" />
+            <circle cx="352" cy="220" r="5.5" style="--d:3" />
+            <circle cx="132" cy="264" r="5.5" style="--d:3" />
+            <circle cx="308" cy="264" r="5.5" style="--d:3" />
+            <circle cx="176" cy="308" r="5.5" style="--d:3" />
+            <circle cx="264" cy="308" r="5.5" style="--d:3" />
+            <circle cx="220" cy="352" r="5.5" style="--d:3" />
+          </g>
+          <!-- Outer 4-Cross Continuous Lace + Two Diagonal Capsules -->
+          <path class="kolam-stroke k-outer" pathLength="1000" d="M 198,132 L 220,110 C 231.82,98.18 236.72,62.48 220,62.48 C 203.28,62.48 208.18,98.18 220,110 L 242,132 C 253.82,143.82 289.52,148.72 289.52,132 C 289.52,115.28 253.82,120.18 242,132 L 132,242 C 120.18,253.82 115.28,289.52 132,289.52 C 148.72,289.52 143.82,253.82 132,242 L 110,220 C 98.18,208.18 62.48,203.28 62.48,220 C 62.48,236.72 98.18,231.82 110,220 L 132,198 C 143.82,186.18 148.72,150.48 132,150.48 C 115.28,150.48 120.18,186.18 132,198 L 242,308 C 253.82,319.82 289.52,324.72 289.52,308 C 289.52,291.28 253.82,296.18 242,308 L 220,330 C 208.18,341.82 203.28,377.52 220,377.52 C 236.72,377.52 231.82,341.82 220,330 L 198,308 C 186.18,296.18 150.48,291.28 150.48,308 C 150.48,324.72 186.18,319.82 198,308 L 308,198 C 319.82,186.18 324.72,150.48 308,150.48 C 291.28,150.48 296.18,186.18 308,198 L 330,220 C 341.82,231.82 377.52,236.72 377.52,220 C 377.52,203.28 341.82,208.18 330,220 L 308,242 C 296.18,253.82 291.28,289.52 308,289.52 C 324.72,289.52 319.82,253.82 308,242 L 198,132 Z" />
+          <path class="kolam-stroke k-cap1" pathLength="1000" d="M 198,176 L 264,242 C 275.82,253.82 293.87,270.23 282.05,282.05 C 270.23,293.87 253.82,275.82 242,264 L 176,198 C 164.18,186.18 146.13,169.77 157.95,157.95 C 169.77,146.13 186.18,164.18 198,176 Z" />
+          <path class="kolam-stroke k-cap2" pathLength="1000" d="M 264,198 L 198,264 C 186.18,275.82 169.77,293.87 157.95,282.05 C 146.13,270.23 164.18,253.82 176,242 L 242,176 C 253.82,164.18 270.23,146.13 282.05,157.95 C 293.87,169.77 275.82,186.18 264,198 Z" />
+        </svg>
       </div>
-      <div class="wave-brand">DayToDay</div>
-      <div class="wave-sub" id="waveLoaderSub">Syncing workspace...</div>
-      <div class="wave-bars" aria-hidden="true">
-        <span></span><span></span><span></span><span></span><span></span>
-      </div>
-    </div>
-    <div class="wave-layers" aria-hidden="true">
-      <svg class="wave-svg wave-1" viewBox="0 0 1440 220" preserveAspectRatio="none">
-        <path d="M0,128 C240,210 480,40 720,120 C960,200 1200,50 1440,128 L1440,220 L0,220 Z"></path>
-      </svg>
-      <svg class="wave-svg wave-2" viewBox="0 0 1440 220" preserveAspectRatio="none">
-        <path d="M0,150 C300,60 600,220 900,120 C1140,40 1320,170 1440,130 L1440,220 L0,220 Z"></path>
-      </svg>
-      <svg class="wave-svg wave-3" viewBox="0 0 1440 220" preserveAspectRatio="none">
-        <path d="M0,170 C280,100 560,200 840,145 C1120,90 1300,185 1440,155 L1440,220 L0,220 Z"></path>
-      </svg>
+      <div class="kolam-loader-caption" id="waveLoaderSub">DayToDay</div>
     </div>
   </div>
 
