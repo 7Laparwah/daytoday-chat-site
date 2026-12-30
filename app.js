@@ -83,6 +83,8 @@ function applyTheme(theme) {
   localStorage.setItem(LS_KEYS.theme, t);
   const ico = document.getElementById('themeToggleIcon');
   if (ico) ico.className = t === 'light' ? 'ti ti-moon' : 'ti ti-sun';
+  const topIco = document.getElementById('topThemeIcon');
+  if (topIco) topIco.className = t === 'light' ? 'ti ti-moon' : 'ti ti-sun';
   const sub = document.getElementById('menuThemeSub');
   if (sub) sub.textContent = t === 'light' ? 'Light Mode (tap for Dark)' : 'Dark Mode (tap for Light)';
 }
@@ -90,6 +92,51 @@ function applyTheme(theme) {
 function toggleTheme() {
   const cur = document.documentElement.getAttribute('data-theme') || 'dark';
   applyTheme(cur === 'dark' ? 'light' : 'dark');
+}
+
+function updateComposerActionUi() {
+  const inp = document.getElementById('chatInput');
+  const hasText = Boolean(inp && inp.value.trim().length > 0);
+  const bars = document.getElementById('composerWaveBars');
+  const arrow = document.getElementById('composerSendArrow');
+  if (bars) bars.style.display = hasText ? 'none' : 'inline-flex';
+  if (arrow) arrow.style.display = hasText ? 'inline-block' : 'none';
+}
+
+function handleComposerPrimaryAction() {
+  const inp = document.getElementById('chatInput');
+  if (inp && inp.value.trim()) {
+    sendChatMessage();
+  } else {
+    toggleVoiceInput();
+  }
+}
+
+function toggleComposerPlusMenu() {
+  const menu = document.getElementById('composerPlusMenu');
+  if (!menu) return;
+  menu.style.display = menu.style.display === 'none' ? 'flex' : 'none';
+}
+
+function closeComposerPlusMenu() {
+  const menu = document.getElementById('composerPlusMenu');
+  if (menu) menu.style.display = 'none';
+}
+
+function prefillChatPrompt(txt) {
+  const inp = document.getElementById('chatInput');
+  if (!inp) return;
+  inp.value = txt;
+  updateComposerActionUi();
+  inp.focus();
+}
+
+function getTimeOfDayGreeting() {
+  const h = new Date().getHours();
+  if (h >= 5 && h < 12) return 'How can I help you this morning?';
+  if (h >= 12 && h < 17) return 'How can I help you this afternoon?';
+  if (h >= 17 && h < 22) return 'How can I help you this evening?';
+  return 'How can I help you this late night?';
 }
 
 function getHistoryStorageKey(uidOverride) {
@@ -1409,7 +1456,10 @@ async function sendChatMessage(overrideText) {
   const inp = document.getElementById('chatInput');
   const text = (typeof overrideText === 'string' ? overrideText : (inp ? inp.value : '')).trim();
   if (!text) return;
-  if (inp && !overrideText) inp.value = '';
+  if (inp && !overrideText) {
+    inp.value = '';
+    updateComposerActionUi();
+  }
 
   chatMessages.push({ id: 'u_' + Date.now(), role: 'user', text, ts: Date.now() });
   const thinkingIdx = chatMessages.length;
@@ -1554,9 +1604,11 @@ function renderChatMessages() {
   if (!chatMessages.length) {
     listEl.innerHTML = `
       <div class="chat-empty-minimal">
-        <h2>Ask anything</h2>
+        <div class="chat-empty-orb"><i class="ti ti-sparkles"></i></div>
+        <h2>${escapeHtml(getTimeOfDayGreeting())}</h2>
         <p>Add an expense entry, check balance, or ask any question.</p>
       </div>`;
+    updateComposerActionUi();
     return;
   }
 

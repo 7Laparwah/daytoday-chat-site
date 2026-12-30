@@ -51,9 +51,9 @@
     <div class="dot-grid"></div>
   </div>
 
-  <!-- Minimal Top Bar: ONLY 3-line Menu Button (and subtle locked entries pill on mobile) -->
+  <!-- Minimal Top Bar: Menu on Left + Entries + Dark/Light Mode Button on Right -->
   <header class="topbar">
-    <button type="button" class="icon-btn" id="menuToggleBtn" onclick="toggleMenuDrawer()" title="Menu" aria-label="Open menu">
+    <button type="button" class="icon-btn circle-btn" id="menuToggleBtn" onclick="toggleMenuDrawer()" title="Menu" aria-label="Open menu">
       <i class="ti ti-menu-2"></i>
     </button>
     <div class="topbar-right">
@@ -61,6 +61,9 @@
         <i class="ti ti-lock" id="mobileEntriesLockIcon"></i>
         <span>Entries</span>
         <span class="mini-count-badge" id="mobileEntriesCountBadge">0</span>
+      </button>
+      <button type="button" class="icon-btn circle-btn top-theme-btn" id="topThemeBtn" onclick="toggleTheme()" title="Switch Dark / Light Mode" aria-label="Switch Dark or Light Mode">
+        <i class="ti ti-sun" id="topThemeIcon"></i>
       </button>
     </div>
   </header>
@@ -122,20 +125,38 @@
       <div class="chat-messages" id="chatMessages"></div>
 
       <div class="chat-composer-shell">
-        <form class="composer-box" id="chatForm" onsubmit="event.preventDefault(); sendChatMessage(); return false;">
-          <button type="button" class="composer-mic-btn" id="chatMicBtn" onclick="toggleVoiceInput()" title="Speak Entry or Question">
-            <i class="ti ti-microphone" id="chatMicIcon"></i>
-          </button>
+        <div class="composer-plus-menu" id="composerPlusMenu" style="display:none;">
+          <button type="button" onclick="closeComposerPlusMenu(); startNewChat();"><i class="ti ti-plus"></i> New Chat</button>
+          <button type="button" onclick="closeComposerPlusMenu(); prefillChatPrompt('250 Food UPI se ');"><i class="ti ti-receipt"></i> Quick Entry</button>
+          <button type="button" onclick="closeComposerPlusMenu(); sendChatMessage('Mera total balance kya hai?');"><i class="ti ti-wallet"></i> Check Balance</button>
+          <button type="button" onclick="closeComposerPlusMenu(); sendChatMessage('Party dues summary batao');"><i class="ti ti-users"></i> Party Dues</button>
+        </div>
+
+        <form class="composer-box" id="chatForm" onsubmit="event.preventDefault(); handleComposerPrimaryAction(); return false;">
           <input
             type="text"
             id="chatInput"
             class="composer-input"
             placeholder="Ask anything, balance, or type an entry..."
             autocomplete="off"
+            oninput="updateComposerActionUi()"
           />
-          <button type="submit" class="composer-send-btn" id="chatSendBtn" title="Send">
-            <i class="ti ti-arrow-up"></i>
-          </button>
+          <div class="composer-bottom-row">
+            <button type="button" class="composer-plus-btn" id="composerPlusBtn" onclick="toggleComposerPlusMenu()" title="Quick Actions" aria-label="Quick Actions">
+              <i class="ti ti-plus"></i>
+            </button>
+            <div class="composer-right-tools">
+              <button type="button" class="composer-mic-btn" id="chatMicBtn" onclick="toggleVoiceInput()" title="Speak Entry or Question">
+                <i class="ti ti-microphone" id="chatMicIcon"></i>
+              </button>
+              <button type="submit" class="composer-send-btn" id="chatSendBtn" title="Voice / Send">
+                <span class="wave-btn-bars" id="composerWaveBars" aria-hidden="true">
+                  <span></span><span></span><span></span><span></span>
+                </span>
+                <i class="ti ti-arrow-up" id="composerSendArrow" style="display:none;"></i>
+              </button>
+            </div>
+          </div>
         </form>
       </div>
     </section>
