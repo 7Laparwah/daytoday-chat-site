@@ -267,23 +267,33 @@ function updateCountsUi() {
   refreshMenuSubtitles();
 }
 
+function maskEmailHalf(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return 'App Account';
+  const at = s.indexOf('@');
+  if (at <= 0) {
+    if (s.length <= 4) return s.charAt(0) + '***';
+    return s.slice(0, 2) + '***' + s.slice(-2);
+  }
+  const local = s.slice(0, at);
+  const domain = s.slice(at + 1);
+  const showLen = Math.max(1, Math.min(3, Math.floor(local.length / 2)));
+  const maskedLocal = local.slice(0, showLen) + '***' + (local.length >= 6 ? local.slice(-1) : '');
+  const dot = domain.lastIndexOf('.');
+  let maskedDomain = domain;
+  if (dot > 1) {
+    maskedDomain = domain.slice(0, 2) + '***' + domain.slice(dot);
+  } else if (domain.length > 2) {
+    maskedDomain = domain.slice(0, 2) + '***';
+  }
+  return `${maskedLocal}@${maskedDomain}`;
+}
+
 function refreshMenuSubtitles() {
-  const cnt = Array.isArray(entries) ? entries.length : 0;
-  const hCnt = Array.isArray(chatSessions) ? chatSessions.length : 0;
-  const entSub = document.getElementById('menuEntriesSub');
-  const entIco = document.getElementById('menuEntriesIcon');
-  if (entSub) entSub.textContent = entriesUnlocked ? `${cnt} entries unlocked (${autoLockSecondsLeft}s)` : `${cnt} synced · Enter PIN to view`;
-  if (entIco) entIco.className = entriesUnlocked ? 'ti ti-shield-check' : 'ti ti-shield-lock';
-
-  const hisSub = document.getElementById('menuHistorySub');
-  const hisIco = document.getElementById('menuHistoryIcon');
-  if (hisSub) hisSub.textContent = entriesUnlocked ? `${hCnt} chats unlocked (${autoLockSecondsLeft}s)` : `${hCnt} saved · Enter PIN to view`;
-  if (hisIco) hisIco.className = entriesUnlocked ? 'ti ti-history-toggle' : 'ti ti-history';
-
   const syncSub = document.getElementById('menuSyncSub');
   if (syncSub) {
     syncSub.textContent = currentUser
-      ? `Synced · ${currentUser.email || currentUser.uid}`
+      ? `Synced · ${maskEmailHalf(currentUser.email || currentUser.uid)}`
       : 'Not linked — tap to sign in';
   }
 }
@@ -407,7 +417,7 @@ function refreshPinModeUi() {
     pinMode = 'verify';
     if (titleEl) titleEl.textContent = 'Vault Locked';
     if (subEl) subEl.textContent = 'Enter 4-digit PIN to view Entries & History (auto-locks in 55s).';
-    if (noteEl) noteEl.textContent = currentUser ? `Synced PIN (${currentUser.email || 'App Account'})` : 'Link App Account to sync your DayToDay PIN.';
+    if (noteEl) noteEl.textContent = currentUser ? `Synced PIN (${maskEmailHalf(currentUser.email || 'App Account')})` : 'Link App Account to sync your DayToDay PIN.';
     if (forgotBtn) forgotBtn.style.display = activeHash || currentUser ? 'inline-block' : 'none';
   }
 }
@@ -683,7 +693,8 @@ function updateSyncBadgeUi() {
   const siBox = document.getElementById('authSignedInBox');
   const signInBox = document.getElementById('authSignInBox');
   if (currentUser) {
-    const shortName = (currentUser.displayName || currentUser.email || 'Linked').split('@')[0];
+    const maskedAcc = maskEmailHalf(currentUser.email || currentUser.uid);
+    const shortName = (currentUser.displayName || maskedAcc || 'Linked').split('@')[0];
     if (siBox) siBox.style.display = 'block';
     if (signInBox) signInBox.style.display = 'none';
     const av = document.getElementById('siAvatar');
@@ -691,7 +702,7 @@ function updateSyncBadgeUi() {
     const em = document.getElementById('siEmail');
     if (av) av.textContent = shortName.charAt(0).toUpperCase();
     if (nm) nm.textContent = currentUser.displayName || shortName;
-    if (em) em.textContent = currentUser.email || currentUser.uid;
+    if (em) em.textContent = maskedAcc;
   } else {
     if (siBox) siBox.style.display = 'none';
     if (signInBox) signInBox.style.display = 'block';
@@ -1295,7 +1306,7 @@ function buildAppGuideContext() {
     '- Vault Protection: Both Entries and Chat History stay hidden/locked behind the user\'s 4-digit App PIN. On every page refresh or new visit, the chat opens fresh and the Vault stays locked. After unlocking with PIN, the Vault automatically re-locks after 55 seconds.',
     '- Forgot PIN Protection: Tapping "Forgot PIN? Request App Permission" sends a permission request to the DayToDay Android App. A new PIN can ONLY be created after the user clicks Approve inside the Android App.',
     '- Edit/Delete Entries: Once unlocked with the 4-digit PIN, click the pencil icon on any entry to edit or delete it across both site and app.',
-    `- Sync Status: ${currentUser ? 'Linked & synced with ' + (currentUser.email || 'App Account') : 'Not linked yet (user can link via Menu -> Link App Account)'}.`
+    `- Sync Status: ${currentUser ? 'Linked & synced with ' + maskEmailHalf(currentUser.email || 'App Account') : 'Not linked yet (user can link via Menu -> Link App Account)'}.`
   ].join('\n');
 }
 
