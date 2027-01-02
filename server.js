@@ -172,7 +172,14 @@ const server = http.createServer((req, res) => {
     res.end();
     return;
   }
-  if (urlPath === '/api/health' && req.method === 'GET') return sendJson(res, 200, { status: 'ok', geminiConfigured: Boolean(GEMINI_API_KEY) });
+  if (urlPath === '/api/health' && (req.method === 'GET' || req.method === 'HEAD')) {
+    if (req.method === 'HEAD') {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' });
+      res.end();
+      return;
+    }
+    return sendJson(res, 200, { status: 'ok', geminiConfigured: Boolean(GEMINI_API_KEY), uptimeSec: Math.floor(process.uptime()) });
+  }
   if (urlPath === '/api/gemini/models' && req.method === 'GET') return handleGeminiModels(res);
   if (urlPath === '/api/gemini/generate' && req.method === 'POST') return handleGeminiGenerate(req, res);
   return serveStatic(urlPath, res);

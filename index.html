@@ -6,7 +6,7 @@
   <title>DayToDay Chat</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Noto+Sans+Devanagari:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@2.47.0/tabler-icons.min.css" />
   <link rel="stylesheet" href="styles.css" />
   <script>try{var t=localStorage.getItem('daytoday_site_theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}</script>
@@ -15,6 +15,11 @@
   <script src="https://www.gstatic.com/firebasejs/9.15.0/firebase-app-compat.js" defer></script>
   <script src="https://www.gstatic.com/firebasejs/9.15.0/firebase-firestore-compat.js" defer></script>
   <script src="https://www.gstatic.com/firebasejs/9.15.0/firebase-auth-compat.js" defer></script>
+
+  <script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/jspdf-autotable@3.8.2/dist/jspdf.plugin.autotable.min.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js" defer></script>
 
   <script src="config.js" defer></script>
   <script src="app.js" defer></script>
@@ -126,6 +131,8 @@
           <button type="button" onclick="closeComposerPlusMenu(); prefillChatPrompt('250 Food UPI se ');"><i class="ti ti-receipt"></i> Quick Entry</button>
           <button type="button" onclick="closeComposerPlusMenu(); sendChatMessage('Mera total balance kya hai?');"><i class="ti ti-wallet"></i> Check Balance</button>
           <button type="button" onclick="closeComposerPlusMenu(); sendChatMessage('Party dues summary batao');"><i class="ti ti-users"></i> Party Dues</button>
+          <button type="button" onclick="closeComposerPlusMenu(); prefillChatPrompt('Sagar ka pdf statement do');"><i class="ti ti-file-type-pdf"></i> PDF Statement</button>
+          <button type="button" onclick="closeComposerPlusMenu(); prefillChatPrompt('Sagar ka excel statement do');"><i class="ti ti-file-spreadsheet"></i> Excel Statement</button>
         </div>
 
         <form class="composer-box" id="chatForm" onsubmit="event.preventDefault(); handleComposerPrimaryAction(); return false;">
@@ -373,45 +380,89 @@
     </div>
   </div>
 
-  <!-- Edit Entry Modal -->
-  <div class="modal-backdrop" id="editEntryModal" style="display:none;">
-    <div class="modal-card">
-      <div class="modal-head">
-        <h3><i class="ti ti-edit"></i> Edit Entry</h3>
-        <button type="button" class="icon-btn-sm" onclick="closeEditModal()"><i class="ti ti-x"></i></button>
+  <!-- Edit Entry Modal (Exact Receipt Design) -->
+  <div class="receipt-modal-backdrop" id="editEntryModal" style="display:none;" onclick="if(event.target===this) closeEditModal();">
+    <div class="receipt-card" role="dialog" aria-modal="true" aria-labelledby="receiptModalTitle">
+      <div class="receipt-head">
+        <h3 id="receiptModalTitle">Edit Entry</h3>
+        <button type="button" class="receipt-close-btn" onclick="closeEditModal()" aria-label="Close">
+          <i class="ti ti-x"></i>
+        </button>
       </div>
-      <div class="modal-body">
-        <div class="type-switch">
-          <button type="button" id="editTypeExpBtn" class="active exp" onclick="setEditType('expense')">Payment (-)</button>
-          <button type="button" id="editTypeIncBtn" class="inc" onclick="setEditType('income')">Received (+)</button>
+
+      <div class="receipt-dashed"></div>
+
+      <div class="receipt-hero" onclick="document.getElementById('editAmountInput')?.focus();">
+        <div class="receipt-amount-line">
+          <span class="receipt-rupee">₹</span><input type="number" step="0.01" min="0" inputmode="decimal" id="editAmountInput" class="receipt-amount-input" value="0" aria-label="Amount" oninput="syncReceiptPreview()" />
         </div>
-        <div class="form-grid">
-          <div class="form-group">
-            <label>Amount (₹)</label>
-            <input type="number" step="0.01" id="editAmountInput" placeholder="0" />
-          </div>
-          <div class="form-group">
-            <label>Date</label>
-            <input type="date" id="editDateInput" />
-          </div>
-          <div class="form-group">
-            <label>Party Name</label>
-            <select id="editPartySelect"></select>
-          </div>
-          <div class="form-group">
-            <label>Payment Method</label>
-            <select id="editMethodSelect"></select>
-          </div>
-          <div class="form-group full">
-            <label>Notes</label>
-            <input type="text" id="editNotesInput" placeholder="Purpose or details..." />
-          </div>
-        </div>
-        <div class="modal-foot-actions">
-          <button type="button" class="btn-danger" onclick="deleteEditedEntry()"><i class="ti ti-trash"></i> Delete</button>
-          <button type="button" class="btn-primary" onclick="saveEditedEntry()"><i class="ti ti-check"></i> Save Changes</button>
+        <div class="receipt-datetime" id="editDateTimeDisplay">--/--/---- at --:-- --</div>
+      </div>
+
+      <div class="receipt-dashed"></div>
+
+      <div class="receipt-toggle-wrap">
+        <div class="receipt-toggle" role="group" aria-label="Entry Type">
+          <button type="button" id="editTypeExpBtn" class="receipt-toggle-btn active" onclick="setEditType('expense')">
+            <i class="ti ti-check receipt-check-ico"></i> Payment
+          </button>
+          <button type="button" id="editTypeIncBtn" class="receipt-toggle-btn" onclick="setEditType('income')">
+            <i class="ti ti-check receipt-check-ico"></i> Receive
+          </button>
         </div>
       </div>
+
+      <div class="receipt-details">
+        <div class="receipt-field-block">
+          <div class="receipt-field-main">
+            <span class="receipt-label" id="editPartyPrefix">To:</span>
+            <select id="editPartySelect" class="receipt-inline-select" onchange="syncReceiptPreview()" aria-label="Party Name"></select>
+          </div>
+          <div class="receipt-field-sub" id="editPartySub">Party Name: Self</div>
+        </div>
+
+        <div class="receipt-field-block">
+          <div class="receipt-field-main">
+            <span class="receipt-label">Payment Method:</span>
+            <select id="editMethodSelect" class="receipt-inline-select" onchange="syncReceiptPreview()" aria-label="Payment Method"></select>
+          </div>
+          <div class="receipt-field-sub" id="editMethodSub">Paid via Cash</div>
+        </div>
+
+        <div class="receipt-field-block receipt-date-row">
+          <button type="button" class="receipt-date-trigger" onclick="openReceiptDatePicker()" aria-label="Change Date">
+            <span class="receipt-label">Date:</span>
+            <span class="receipt-date-text" id="editDateDisplay">01/01/2027</span>
+            <i class="ti ti-calendar receipt-cal-ico"></i>
+          </button>
+          <input type="date" id="editDateInput" class="receipt-hidden-date" onchange="syncReceiptPreview()" />
+        </div>
+
+        <div class="receipt-field-block receipt-notes-row">
+          <span class="receipt-label">Notes:</span>
+          <input type="text" id="editNotesInput" class="receipt-notes-input" placeholder="Add notes..." autocomplete="off" />
+        </div>
+      </div>
+
+      <div class="receipt-dashed receipt-dashed-bottom"></div>
+
+      <div class="receipt-actions-grid">
+        <button type="button" class="receipt-btn receipt-btn-delete" onclick="deleteEditedEntry()">
+          <i class="ti ti-trash"></i> Delete
+        </button>
+        <button type="button" class="receipt-btn receipt-btn-cancel" onclick="closeEditModal()">
+          Cancel
+        </button>
+        <button type="button" class="receipt-btn receipt-btn-share" onclick="shareEditedEntry()">
+          <i class="ti ti-share"></i> Share
+        </button>
+      </div>
+
+      <button type="button" class="receipt-btn receipt-btn-update" onclick="saveEditedEntry()">
+        <i class="ti ti-circle-check"></i> Update
+      </button>
+
+      <div class="receipt-zigzag" aria-hidden="true"></div>
     </div>
   </div>
 

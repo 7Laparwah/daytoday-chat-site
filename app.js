@@ -237,6 +237,19 @@ function saveChatLocal() {
         date: m.entry.date,
         notes: m.entry.notes || ''
       } : null,
+      statement: m.statement ? {
+        partyKey: m.statement.partyKey,
+        partyLabel: m.statement.partyLabel,
+        from: m.statement.from || null,
+        to: m.statement.to || null,
+        periodLabel: m.statement.periodLabel || 'All Time',
+        entryCount: Number(m.statement.entryCount) || 0,
+        totalPaid: Number(m.statement.totalPaid) || 0,
+        totalReceived: Number(m.statement.totalReceived) || 0,
+        closingBalance: Number(m.statement.closingBalance) || 0,
+        openingBalance: Number(m.statement.openingBalance) || 0,
+        statusNote: m.statement.statusNote || ''
+      } : null,
       ts: m.ts || nowMs
     }))
   };
@@ -1276,7 +1289,7 @@ function isQuestionNotEntry(text) {
   const lower = String(text || '').toLowerCase().trim();
   if (!lower) return true;
   if (lower.includes('?')) return true;
-  if (/\b(kya|kitna|kitne|kitni|kab|kisko|kisse|kaise|kaun|kon|kyu|kyun|kahan|batao|bataiye|dikhao|explain|who|what|when|where|why|how|which|tell|write|draft|code|translate|summarize|summary|calculate|calc|rate|price|gold|silver|petrol|dollar|weather|news|today|latest|balance|hisaab|hisab|total|summary|udhar|dues|receivable|payable|check)\b/i.test(lower)) {
+  if (/\b(kya|kitna|kitne|kitni|kab|kisko|kisse|kaise|kaun|kon|kyu|kyun|kahan|batao|bataiye|dikhao|explain|who|what|when|where|why|how|which|tell|write|draft|code|translate|summarize|summary|calculate|calc|rate|price|gold|silver|petrol|dollar|weather|news|today|latest|balance|hisaab|hisab|total|summary|udhar|dues|receivable|payable|check|statement|statment|stament|pdf|excel|excle|excl|xlsx|xls|spreadsheet|sheet|ledger|report|download|export)\b/i.test(lower)) {
     return true;
   }
   if (!/\b\d+(?:\.\d+)?\b/.test(lower)) return true;
@@ -1305,7 +1318,8 @@ function buildAppGuideContext() {
     '- Chat Entry: Type natural English/Hinglish (e.g. "250 Food UPI se lunch" or "5000 Salary received Bank") or use Mic to auto-save entries. Strictly matches existing Party names and syncs in real time with the DayToDay Android App via Firebase.',
     '- Vault Protection: Both Entries and Chat History stay hidden/locked behind the user\'s 4-digit App PIN. On every page refresh or new visit, the chat opens fresh and the Vault stays locked. After unlocking with PIN, the Vault automatically re-locks after 55 seconds.',
     '- Forgot PIN Protection: Tapping "Forgot PIN? Request App Permission" sends a permission request to the DayToDay Android App. A new PIN can ONLY be created after the user clicks Approve inside the Android App.',
-    '- Edit/Delete Entries: Once unlocked with the 4-digit PIN, click the pencil icon on any entry to edit or delete it across both site and app.',
+    '- Edit/Delete Entries: Once unlocked with the 4-digit PIN, click any entry (or the 3-dot icon) to open the receipt-style Edit Entry page to edit, share, or delete it across both site and app.',
+    '- Party PDF & Excel Statements: In chat, ask e.g. "Sagar ka pdf statement do", "Ritesh ka excel statement nikalo", "Sagar ka is mahine ka pdf aur excel statement bhejo", or "All parties ka excel statement do" to generate clean downloadable PDF and .xlsx Excel statements.',
     `- Sync Status: ${currentUser ? 'Linked & synced with ' + maskEmailHalf(currentUser.email || 'App Account') : 'Not linked yet (user can link via Menu -> Link App Account)'}.`
   ].join('\n');
 }
@@ -1494,6 +1508,80 @@ async function sendChatMessage(overrideText) {
       return;
     }
 
+    // Check Party PDF / Excel Statement Request BEFORE entry creation
+    const stmtReq = parseStatementRequest(text);
+    if (stmtReq) {
+      if (!stmtReq.partyKey) {
+        const availableWithCounts = getPartiesWithEntryCounts();
+        const hintList = availableWithCounts.length
+          ? availableWithCounts.slice(0, 15).map(p => `• **${p.name}** (${p.count} entries)`).join('\n')
+          : 'Abhi koi synced entries nahi mili hain.';
+        chatMessages[thinkingIdx] = {
+          id: 'a_' + Date.now(),
+          role: 'ai',
+          text: `Statement banane ke liye please **Party ka naam** likhein (ya **"All parties ka pdf/excel statement do"** likhein).\n\n${availableWithCounts.length ? '**Available Parties:**\n' + hintList + '\n\nExample: `Sagar ka pdf statement do` ya `Sagar ka excel statement do`' : hintList}`,
+          ts: Date.now()
+        };
+        saveChatLocal();
+        renderChatMessages();
+        return;
+      }
+
+      const stmtData = buildStatementDataset(stmtReq.partyKey, stmtReq.dateRange);
+      if (!stmtData.rows.length) {
+        chatMessages[thinkingIdx] = {
+          id: 'a_' + Date.now(),
+          role: 'ai',
+          text: `**${stmtData.partyLabel}** ke liye **${stmtData.periodLabel}** me koi entries nahi mili.\n\nAap **All Time** statement try karein, jaise: \`${stmtData.partyKey === '__ALL__' ? 'All parties' : stmtData.partyLabel} ka pdf statement do\`.`,
+          ts: Date.now()
+        };
+        saveChatLocal();
+        renderChatMessages();
+        return;
+      }
+
+      let dlNote = '';
+      if (stmtReq.format === 'pdf') {
+        const ok = await generateStatementPdf(stmtData);
+        dlNote = ok ? 'PDF statement download ho gaya hai ✓' : 'PDF generate karne me error aaya — niche button se retry karein.';
+      } else if (stmtReq.format === 'excel') {
+        const ok = await generateStatementExcel(stmtData);
+        dlNote = ok ? 'Excel (.xlsx) statement download ho gaya hai ✓' : 'Excel generate karne me error aaya — niche button se retry karein.';
+      } else if (stmtReq.format === 'both-auto') {
+        const okPdf = await generateStatementPdf(stmtData);
+        const okXls = await generateStatementExcel(stmtData);
+        if (okPdf && okXls) dlNote = 'PDF aur Excel (.xlsx) dono statements download ho gaye hain ✓';
+        else if (okPdf) dlNote = 'PDF download ho gaya ✓ (Excel ke liye niche button dabaye)';
+        else if (okXls) dlNote = 'Excel download ho gaya ✓ (PDF ke liye niche button dabaye)';
+        else dlNote = 'Niche buttons se PDF ya Excel download karein.';
+      } else {
+        dlNote = 'Niche button par click karke **PDF** ya **Excel (.xlsx)** download karein.';
+      }
+
+      chatMessages[thinkingIdx] = {
+        id: 'a_' + Date.now(),
+        role: 'ai',
+        text: dlNote,
+        statement: {
+          partyKey: stmtData.partyKey,
+          partyLabel: stmtData.partyLabel,
+          from: stmtData.from,
+          to: stmtData.to,
+          periodLabel: stmtData.periodLabel,
+          entryCount: stmtData.rows.length,
+          totalPaid: stmtData.totalPaid,
+          totalReceived: stmtData.totalReceived,
+          openingBalance: stmtData.openingBalance,
+          closingBalance: stmtData.closingBalance,
+          statusNote: stmtData.statusNote
+        },
+        ts: Date.now()
+      };
+      saveChatLocal();
+      renderChatMessages();
+      return;
+    }
+
     if (!isQuestionNotEntry(text)) {
       const parsed = await parseEntryWithGeminiOrLocal(text);
       if (parsed && parsed.amount > 0) {
@@ -1654,6 +1742,56 @@ function renderChatMessages() {
             <div>
               <div class="ces-amt ${isInc ? 'inc' : 'exp'}">${isInc ? '+' : '-'}₹${Number(e.amount).toLocaleString('en-IN')}</div>
               <div class="ces-badge">✓ Synced</div>
+            </div>
+          </div>
+          <div class="msg-meta">${timeStr}</div>
+        </div>`;
+    }
+    if (m.statement) {
+      const s = m.statement;
+      const specJson = encodeURIComponent(JSON.stringify({
+        partyKey: s.partyKey,
+        from: s.from || null,
+        to: s.to || null,
+        label: s.periodLabel || 'All Time'
+      }));
+      const fmtCur = (n) => `₹${Math.abs(round2(n)).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
+      const netPrefix = round2(s.closingBalance) < 0 ? '-' : '';
+      return `
+        <div class="msg-row ai">
+          <div class="chat-statement-card">
+            <div class="csc-head">
+              <div class="csc-title-wrap">
+                <div class="csc-ico"><i class="ti ti-file-analytics"></i></div>
+                <div style="min-width:0;">
+                  <div class="csc-title">${escapeHtml(s.partyLabel)} Statement</div>
+                  <div class="csc-sub">${escapeHtml(s.periodLabel || 'All Time')} · ${Number(s.entryCount) || 0} entries</div>
+                </div>
+              </div>
+            </div>
+            <div class="csc-stats">
+              <div class="csc-stat">
+                <div class="csc-stat-label">Received</div>
+                <div class="csc-stat-val inc">+${fmtCur(s.totalReceived)}</div>
+              </div>
+              <div class="csc-stat">
+                <div class="csc-stat-label">Paid</div>
+                <div class="csc-stat-val exp">-${fmtCur(s.totalPaid)}</div>
+              </div>
+              <div class="csc-stat">
+                <div class="csc-stat-label">Net Bal</div>
+                <div class="csc-stat-val">${netPrefix}${fmtCur(s.closingBalance)}</div>
+              </div>
+            </div>
+            ${s.statusNote ? `<div class="csc-note">${formatRichText(s.statusNote)}</div>` : ''}
+            ${m.text ? `<div class="csc-note">${formatRichText(m.text)}</div>` : ''}
+            <div class="csc-actions">
+              <button type="button" class="csc-dl-btn pdf" onclick="downloadStatementFromSpec('${specJson}', 'pdf')">
+                <i class="ti ti-file-type-pdf"></i> Download PDF
+              </button>
+              <button type="button" class="csc-dl-btn excel" onclick="downloadStatementFromSpec('${specJson}', 'excel')">
+                <i class="ti ti-file-spreadsheet"></i> Download Excel
+              </button>
             </div>
           </div>
           <div class="msg-meta">${timeStr}</div>
@@ -1870,7 +2008,7 @@ function renderSideEntries() {
       const bal = runningBalMap.has(String(e.id)) ? runningBalMap.get(String(e.id)) : 0;
       const balText = `${bal < 0 ? '-' : ''}${fmtAmt(bal)}`;
       return `
-        <div class="entry-item">
+        <div class="entry-item" onclick="openEditModal('${encodeURIComponent(e.id)}')">
           <div class="ei-cat-ico ${iconMeta.cls}"><i class="ti ${iconMeta.ico}"></i></div>
           <div class="ei-left">
             <div class="ei-party">${escapeHtml(e.party || 'Self')}</div>
@@ -1880,7 +2018,7 @@ function renderSideEntries() {
           <div class="ei-right">
             <div class="ei-top-row">
               <div class="ei-amt ${isInc ? 'inc' : 'exp'}">${isInc ? '+ ' : '- '}${fmtAmt(Number(e.amount || 0))}</div>
-              <button type="button" class="ei-dots-btn" onclick="openEditModal('${encodeURIComponent(e.id)}')" title="Edit or Delete Entry">
+              <button type="button" class="ei-dots-btn" onclick="event.stopPropagation(); openEditModal('${encodeURIComponent(e.id)}')" title="Edit or Delete Entry">
                 <i class="ti ti-dots-vertical"></i>
               </button>
             </div>
@@ -1962,6 +2100,74 @@ async function deleteHistorySession(encodedId, ev) {
   showToast('Chat removed from history', 'info');
 }
 
+function formatDateDDMMYYYY(isoDate) {
+  if (!isoDate || !/^\d{4}-\d{2}-\d{2}$/.test(String(isoDate))) return String(isoDate || '');
+  const [y, m, d] = String(isoDate).split('-');
+  return `${d}/${m}/${y}`;
+}
+
+function formatReceiptDateTime(entry) {
+  const datePart = formatDateDDMMYYYY(entry && entry.date ? entry.date : getTodayDateStr());
+  let timePart = '';
+  if (entry && entry.time) {
+    timePart = String(entry.time).trim().toUpperCase();
+  } else {
+    const rawTs = entry && (entry.timestamp || entry.savedAt || entry.updatedAt);
+    const dt = rawTs ? new Date(rawTs) : new Date();
+    if (!isNaN(dt.getTime())) {
+      timePart = dt.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true }).toUpperCase();
+    }
+  }
+  return timePart ? `${datePart} at ${timePart}` : datePart;
+}
+
+function openReceiptDatePicker() {
+  const dateInp = document.getElementById('editDateInput');
+  if (!dateInp) return;
+  try {
+    if (typeof dateInp.showPicker === 'function') {
+      dateInp.showPicker();
+      return;
+    }
+  } catch (e) {}
+  dateInp.style.pointerEvents = 'auto';
+  dateInp.focus();
+  dateInp.click();
+  setTimeout(() => { dateInp.style.pointerEvents = 'none'; }, 100);
+}
+
+function syncReceiptPreview() {
+  const amtInp = document.getElementById('editAmountInput');
+  if (amtInp) {
+    const valStr = String(amtInp.value || '0');
+    const widthCh = Math.max(1.2, valStr.length * 1.02 + 0.15);
+    amtInp.style.width = `${Math.min(12, widthCh)}ch`;
+  }
+  const party = document.getElementById('editPartySelect')?.value || 'Self';
+  const method = document.getElementById('editMethodSelect')?.value || 'Cash';
+  const dateVal = document.getElementById('editDateInput')?.value || getTodayDateStr();
+  const isInc = editingEntryType === 'income';
+
+  const prefixEl = document.getElementById('editPartyPrefix');
+  const partySubEl = document.getElementById('editPartySub');
+  const methodSubEl = document.getElementById('editMethodSub');
+  const dateDisplayEl = document.getElementById('editDateDisplay');
+  const dtDisplayEl = document.getElementById('editDateTimeDisplay');
+
+  if (prefixEl) prefixEl.textContent = isInc ? 'From:' : 'To:';
+  if (partySubEl) partySubEl.textContent = `Party Name: ${party}`;
+  if (methodSubEl) methodSubEl.textContent = `${isInc ? 'Received' : 'Paid'} via ${method}`;
+  if (dateDisplayEl) dateDisplayEl.textContent = formatDateDDMMYYYY(dateVal);
+
+  const orig = editingEntryId ? entries.find(e => String(e.id) === String(editingEntryId)) : null;
+  if (dtDisplayEl) {
+    dtDisplayEl.textContent = formatReceiptDateTime({
+      ...(orig || {}),
+      date: dateVal
+    });
+  }
+}
+
 function openEditModal(encodedId) {
   if (!entriesUnlocked) return;
   const idStr = decodeURIComponent(encodedId);
@@ -1969,7 +2175,6 @@ function openEditModal(encodedId) {
   if (!entry) return;
 
   editingEntryId = idStr;
-  setEditType(entry.type === 'income' ? 'income' : 'expense');
 
   const partySel = document.getElementById('editPartySelect');
   const parties = getAllowedParties();
@@ -1982,21 +2187,60 @@ function openEditModal(encodedId) {
   methSel.innerHTML = methods.map(m => `<option value="${escapeHtml(m)}">${escapeHtml(m)}</option>`).join('');
   methSel.value = entry.method || 'Cash';
 
-  document.getElementById('editAmountInput').value = entry.amount;
+  const amtNum = Number(entry.amount);
+  document.getElementById('editAmountInput').value = Number.isFinite(amtNum) ? String(amtNum) : '0';
   document.getElementById('editDateInput').value = entry.date || getTodayDateStr();
   document.getElementById('editNotesInput').value = entry.notes || '';
+  setEditType(entry.type === 'income' ? 'income' : 'expense');
+  syncReceiptPreview();
   document.getElementById('editEntryModal').style.display = 'flex';
 }
 
 function closeEditModal() {
   editingEntryId = null;
-  document.getElementById('editEntryModal').style.display = 'none';
+  const modal = document.getElementById('editEntryModal');
+  if (modal) modal.style.display = 'none';
 }
 
 function setEditType(t) {
   editingEntryType = t === 'income' ? 'income' : 'expense';
   document.getElementById('editTypeExpBtn')?.classList.toggle('active', editingEntryType === 'expense');
   document.getElementById('editTypeIncBtn')?.classList.toggle('active', editingEntryType === 'income');
+  syncReceiptPreview();
+}
+
+async function shareEditedEntry() {
+  const amt = parseFloat(document.getElementById('editAmountInput')?.value || '0') || 0;
+  const party = document.getElementById('editPartySelect')?.value || 'Self';
+  const method = document.getElementById('editMethodSelect')?.value || 'Cash';
+  const dateVal = formatDateDDMMYYYY(document.getElementById('editDateInput')?.value || getTodayDateStr());
+  const notes = (document.getElementById('editNotesInput')?.value || '').trim();
+  const isInc = editingEntryType === 'income';
+  const lines = [
+    'DayToDay Entry Receipt',
+    `Type: ${isInc ? 'Receive (+)' : 'Payment (-)'}`,
+    `Amount: ₹${amt.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`,
+    `${isInc ? 'From' : 'To'}: ${party}`,
+    `Payment Method: ${method}`,
+    `Date: ${dateVal}`
+  ];
+  if (notes) lines.push(`Notes: ${notes}`);
+  const shareText = lines.join('\n');
+
+  try {
+    if (navigator.share) {
+      await navigator.share({ title: `DayToDay Receipt - ${party}`, text: shareText });
+      return;
+    }
+  } catch (e) {
+    if (e && e.name === 'AbortError') return;
+  }
+  try {
+    await navigator.clipboard.writeText(shareText);
+    showToast('Receipt copied to clipboard ✓', 'success');
+  } catch (e) {
+    showToast('Share ready — copy from entry details', 'info');
+  }
 }
 
 async function saveEditedEntry() {
@@ -2039,4 +2283,873 @@ async function deleteEditedEntry() {
   closeEditModal();
   await deleteEntryInFirebase(targetId);
   showToast('Entry deleted & synced ✓', 'success');
+}
+
+// ===== PARTY PDF & EXCEL (.XLSX) STATEMENT GENERATOR =====
+const STATEMENT_CATEGORY_SET = new Set([
+  'self', 'food', 'auto', 'medicine', 'doctor', 'ghar', 'office expence',
+  'salary', 'bank charges', 'bank intt', 'dividend', 'other income',
+  'other investment', 'mutual fund', 'groww stock market', 'other goal', 'apj emi'
+]);
+
+const _loadedScripts = new Map();
+function ensureExternalScript(checkFn, url) {
+  if (checkFn()) return Promise.resolve(true);
+  if (_loadedScripts.has(url)) return _loadedScripts.get(url);
+  const p = new Promise((resolve) => {
+    const s = document.createElement('script');
+    s.src = url;
+    s.async = true;
+    s.onload = () => resolve(checkFn());
+    s.onerror = () => resolve(false);
+    document.head.appendChild(s);
+  });
+  _loadedScripts.set(url, p);
+  return p;
+}
+
+function round2(n) {
+  const num = Number(n);
+  if (!Number.isFinite(num)) return 0;
+  return Math.round((num + Number.EPSILON) * 100) / 100;
+}
+
+function fmtIndianNum(n) {
+  return Math.abs(round2(n)).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+function fmtAsciiRs(n) {
+  const r = round2(n);
+  return `${r < 0 ? '-' : ''}Rs. ${fmtIndianNum(r)}`;
+}
+
+function fmtSymbolRs(n) {
+  const r = round2(n);
+  return `${r < 0 ? '-' : ''}₹${fmtIndianNum(r)}`;
+}
+
+function sanitizePdfAscii(str) {
+  return String(str == null ? '' : str)
+    .replace(/\u20B9/g, 'Rs. ')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/[\u2013\u2014]/g, '-')
+    .replace(/\u2022/g, '-')
+    .replace(/\u00A0/g, ' ')
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function containsNonLatinScript(str) {
+  const cleaned = sanitizePdfAscii(str);
+  return /[^\x20-\x7E]/.test(cleaned);
+}
+
+function safeFileSlug(str) {
+  const cleaned = String(str || 'All_Parties')
+    .replace(/[^\p{L}\p{N}]+/gu, '_')
+    .replace(/^_+|_+$/g, '');
+  return cleaned || 'Statement';
+}
+
+function toIsoDateYMD(y, m, d) {
+  const yy = Number(y) < 100 ? 2000 + Number(y) : Number(y);
+  const mm = Number(m);
+  const dd = Number(d);
+  if (mm < 1 || mm > 12 || dd < 1 || dd > 31) return null;
+  return `${yy}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`;
+}
+
+function parseLocalDateRange(text) {
+  const q = String(text || '').toLowerCase();
+  const now = new Date();
+  const curY = now.getFullYear();
+  const curM = now.getMonth() + 1;
+
+  // Explicit DD/MM/YYYY to/se DD/MM/YYYY
+  const dmyRange = q.match(/(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})\s*(?:to|se|tak|-|–|—)\s*(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})/i);
+  if (dmyRange) {
+    const f = toIsoDateYMD(dmyRange[3], dmyRange[2], dmyRange[1]);
+    const t = toIsoDateYMD(dmyRange[6], dmyRange[5], dmyRange[4]);
+    if (f && t) {
+      const [from, to] = f <= t ? [f, t] : [t, f];
+      return { from, to, label: `${formatDateDDMMYYYY(from)} to ${formatDateDDMMYYYY(to)}` };
+    }
+  }
+
+  // Explicit YYYY-MM-DD to/se YYYY-MM-DD
+  const ymdRange = q.match(/(\d{4})-(\d{2})-(\d{2})\s*(?:to|se|tak|-|–|—)\s*(\d{4})-(\d{2})-(\d{2})/i);
+  if (ymdRange) {
+    const f = `${ymdRange[1]}-${ymdRange[2]}-${ymdRange[3]}`;
+    const t = `${ymdRange[4]}-${ymdRange[5]}-${ymdRange[6]}`;
+    const [from, to] = f <= t ? [f, t] : [t, f];
+    return { from, to, label: `${formatDateDDMMYYYY(from)} to ${formatDateDDMMYYYY(to)}` };
+  }
+
+  if (/\b(today|aaj)\b/i.test(q)) {
+    const td = getTodayDateStr();
+    return { from: td, to: td, label: `Today (${formatDateDDMMYYYY(td)})` };
+  }
+  if (/\b(yesterday|kal)\b/i.test(q)) {
+    const y = new Date(now);
+    y.setDate(y.getDate() - 1);
+    const yd = `${y.getFullYear()}-${String(y.getMonth() + 1).padStart(2, '0')}-${String(y.getDate()).padStart(2, '0')}`;
+    return { from: yd, to: yd, label: `Yesterday (${formatDateDDMMYYYY(yd)})` };
+  }
+  if (/\b(this\s*week|is\s*hafte|iss\s*hafte)\b/i.test(q)) {
+    const s = new Date(now);
+    const day = (s.getDay() + 6) % 7;
+    s.setDate(s.getDate() - day);
+    const from = `${s.getFullYear()}-${String(s.getMonth() + 1).padStart(2, '0')}-${String(s.getDate()).padStart(2, '0')}`;
+    const to = getTodayDateStr();
+    return { from, to, label: `This Week (${formatDateDDMMYYYY(from)} to ${formatDateDDMMYYYY(to)})` };
+  }
+  if (/\b(last\s*month|pichh?le\s*mahin[ea]|previous\s*month)\b/i.test(q)) {
+    const prev = new Date(curY, curM - 2, 1);
+    const py = prev.getFullYear();
+    const pm = prev.getMonth() + 1;
+    const lastDay = new Date(py, pm, 0).getDate();
+    const from = `${py}-${String(pm).padStart(2, '0')}-01`;
+    const to = `${py}-${String(pm).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+    const mName = prev.toLocaleString('en-US', { month: 'long', year: 'numeric' });
+    return { from, to, label: mName };
+  }
+  if (/\b(this\s*month|is\s*mahin[ea]|iss\s*mahin[ea]|current\s*month)\b/i.test(q)) {
+    const lastDay = new Date(curY, curM, 0).getDate();
+    const from = `${curY}-${String(curM).padStart(2, '0')}-01`;
+    const to = `${curY}-${String(curM).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+    const mName = now.toLocaleString('en-US', { month: 'long', year: 'numeric' });
+    return { from, to, label: mName };
+  }
+  if (/\b(this\s*year|is\s*saal|iss\s*saal|current\s*year)\b/i.test(q)) {
+    return { from: `${curY}-01-01`, to: `${curY}-12-31`, label: `Year ${curY}` };
+  }
+
+  // Named month (+ optional year)
+  const months = [
+    ['january', 'jan'], ['february', 'feb'], ['march', 'mar'], ['april', 'apr'],
+    ['may'], ['june', 'jun'], ['july', 'jul'], ['august', 'aug'],
+    ['september', 'sept', 'sep'], ['october', 'oct'], ['november', 'nov'], ['december', 'dec']
+  ];
+  for (let i = 0; i < months.length; i++) {
+    const pat = new RegExp(`\\b(${months[i].join('|')})\\b(?:\\s+(\\d{4}))?`, 'i');
+    const mm = q.match(pat);
+    if (mm) {
+      let yr = mm[2] ? parseInt(mm[2], 10) : curY;
+      if (!mm[2] && i + 1 > curM) yr = curY - 1;
+      const lastDay = new Date(yr, i + 1, 0).getDate();
+      const from = `${yr}-${String(i + 1).padStart(2, '0')}-01`;
+      const to = `${yr}-${String(i + 1).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+      const label = new Date(yr, i, 1).toLocaleString('en-US', { month: 'long', year: 'numeric' });
+      return { from, to, label };
+    }
+  }
+
+  return { from: null, to: null, label: 'All Time' };
+}
+
+function levenshteinDist(a, b) {
+  const m = a.length;
+  const n = b.length;
+  const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+  for (let i = 0; i <= m; i++) dp[i][0] = i;
+  for (let j = 0; j <= n; j++) dp[0][j] = j;
+  for (let i = 1; i <= m; i++) {
+    for (let j = 1; j <= n; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+    }
+  }
+  return dp[m][n];
+}
+
+function getPartiesWithEntryCounts() {
+  const map = new Map();
+  entries.forEach(e => {
+    const name = String(e && e.party ? e.party : 'Self').trim() || 'Self';
+    const key = name.toLowerCase();
+    if (!map.has(key)) map.set(key, { name, count: 0 });
+    map.get(key).count += 1;
+  });
+  return Array.from(map.values()).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+}
+
+function findPartyForStatement(text) {
+  const q = String(text || '').toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
+  if (!q) return null;
+
+  // All parties check
+  if (/\b(all\s*part(y|ies)|sab\s*part(y|ies)|sabhi\s*part(y|ies)|complete\s*statement|full\s*statement|poora\s*hisab|pura\s*hisab|poora\s*hisaab|pura\s*hisaab|total\s*statement|all\s*entries|sab\s*statement|सभी)\b/i.test(text)) {
+    return '__ALL__';
+  }
+
+  const allowed = getAllowedParties().filter(Boolean);
+  const sorted = [...allowed].sort((a, b) => b.length - a.length);
+
+  // 1. Exact word-boundary / phrase match (longest first)
+  for (const p of sorted) {
+    const pl = p.toLowerCase().trim();
+    if (!pl) continue;
+    const escaped = pl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(`(?:^|\\s)${escaped}(?:$|\\s)`, 'i');
+    if (re.test(q)) return p;
+  }
+
+  // 2. Fuzzy token match for minor typos (e.g., sagr -> Sagar, ritsh -> Ritesh)
+  const stopWords = new Set([
+    'ka', 'ki', 'ke', 'ko', 'se', 'me', 'mein', 'par', 'tak', 'do', 'de', 'dena', 'banao', 'bana',
+    'nikalo', 'nikal', 'bhejo', 'bhej', 'chahiye', 'please', 'pls', 'plz', 'mujhe', 'mere', 'mera',
+    'meri', 'is', 'iss', 'this', 'last', 'month', 'mahine', 'mahina', 'week', 'year', 'saal', 'today',
+    'aaj', 'kal', 'statement', 'statment', 'stament', 'pdf', 'excel', 'excle', 'excl', 'xlsx', 'xls',
+    'sheet', 'spreadsheet', 'ledger', 'report', 'hisab', 'hisaab', 'generate', 'create', 'make',
+    'export', 'download', 'send', 'give', 'for', 'of', 'the', 'and', 'aur', 'or', 'party', 'entries',
+    'entry', 'all', 'full', 'complete', 'to', 'from', 'account', 'file', 'format', 'in', 'with',
+    'data', 'list', 'summary', 'record', 'records', 'detail', 'details', 'karo', 'karke', 'kar'
+  ]);
+  const tokens = q.split(' ').filter(t => t.length >= 3 && !stopWords.has(t));
+  let bestMatch = null;
+  let bestScore = Infinity;
+  for (const tok of tokens) {
+    for (const p of sorted) {
+      const pl = p.toLowerCase().trim();
+      if (pl.includes(' ')) continue;
+      if (Math.abs(pl.length - tok.length) > 2) continue;
+      const dist = levenshteinDist(tok, pl);
+      const maxAllowed = pl.length <= 4 ? 1 : 2;
+      if (dist <= maxAllowed && dist < bestScore) {
+        bestScore = dist;
+        bestMatch = p;
+      }
+    }
+  }
+  return bestMatch;
+}
+
+function parseStatementRequest(text) {
+  const raw = String(text || '').trim();
+  if (!raw) return null;
+  const lower = raw.toLowerCase();
+
+  const hasPdf = /\b(pdf|पीडीएफ)\b/i.test(raw);
+  const hasExcel = /\b(excel|excle|excl|xlsx|xls|spreadsheet|sheet|एक्सेल|शीट)\b/i.test(raw);
+  const hasStmtWord = /\b(statement|statment|stament|ledger|report|export|download|स्टेटमेंट|लेजर)\b/i.test(raw);
+
+  if (!hasPdf && !hasExcel && !hasStmtWord) return null;
+  // Avoid hijacking pure general knowledge questions like "What is a PDF?"
+  if (/\b(what\s+is|kya\s+hota|kaise\s+use|definition|full\s*form)\b/i.test(lower) && !/\b(ka|ki|ke|for|of)\b/i.test(lower)) {
+    return null;
+  }
+
+  let format = 'choice';
+  if (hasPdf && hasExcel) format = 'both-auto';
+  else if (hasPdf) format = 'pdf';
+  else if (hasExcel) format = 'excel';
+
+  const partyKey = findPartyForStatement(raw);
+  const dateRange = parseLocalDateRange(raw);
+
+  return { partyKey, format, dateRange };
+}
+
+function buildStatementDataset(partyKey, dateRange) {
+  const isAll = partyKey === '__ALL__';
+  const targetLower = isAll ? '' : String(partyKey || '').trim().toLowerCase();
+  const from = dateRange && dateRange.from ? String(dateRange.from) : null;
+  const to = dateRange && dateRange.to ? String(dateRange.to) : null;
+
+  const partyEntries = entries.filter(e => {
+    if (!e) return false;
+    if (isAll) return true;
+    return String(e.party || 'Self').trim().toLowerCase() === targetLower;
+  });
+
+  const sortedAll = [...partyEntries].sort((a, b) => {
+    const ka = getEntrySortMs(a);
+    const kb = getEntrySortMs(b);
+    if (ka.datePart !== kb.datePart) return ka.datePart.localeCompare(kb.datePart);
+    return ka.tsMs - kb.tsMs;
+  });
+
+  let openingBalance = 0;
+  const periodEntries = [];
+  sortedAll.forEach(e => {
+    const d = String(e.date || '').trim();
+    const amt = round2(e.amount);
+    if (from && /^\d{4}-\d{2}-\d{2}$/.test(d) && d < from) {
+      openingBalance = round2(openingBalance + (e.type === 'income' ? amt : -amt));
+      return;
+    }
+    if (to && /^\d{4}-\d{2}-\d{2}$/.test(d) && d > to) return;
+    periodEntries.push(e);
+  });
+
+  let running = openingBalance;
+  let totalReceived = 0;
+  let totalPaid = 0;
+  const partySummaryMap = new Map();
+
+  const rows = periodEntries.map((e, idx) => {
+    const isInc = e.type === 'income';
+    const amt = round2(e.amount);
+    const paid = isInc ? 0 : amt;
+    const recd = isInc ? amt : 0;
+    totalPaid = round2(totalPaid + paid);
+    totalReceived = round2(totalReceived + recd);
+    running = round2(running + recd - paid);
+
+    const pName = String(e.party || 'Self').trim() || 'Self';
+    const pKey = pName.toLowerCase();
+    const prev = partySummaryMap.get(pKey) || { party: pName, count: 0, paid: 0, received: 0, net: 0 };
+    prev.count += 1;
+    prev.paid = round2(prev.paid + paid);
+    prev.received = round2(prev.received + recd);
+    prev.net = round2(prev.received - prev.paid);
+    partySummaryMap.set(pKey, prev);
+
+    return {
+      sno: idx + 1,
+      date: e.date || '',
+      dateDisplay: formatDateDDMMYYYY(e.date || ''),
+      time: e.time ? String(e.time).trim() : '',
+      type: isInc ? 'Receive' : 'Payment',
+      party: pName,
+      method: String(e.method || 'Cash').trim(),
+      notes: String(e.notes || '').trim(),
+      paid,
+      received: recd,
+      balance: running
+    };
+  });
+
+  const closingBalance = round2(openingBalance + totalReceived - totalPaid);
+  const partyLabel = isAll ? 'All Parties' : (partyEntries[0]?.party || partyKey);
+  const isCategoryOrAll = isAll || STATEMENT_CATEGORY_SET.has(targetLower);
+
+  let statusNote = '';
+  if (!isCategoryOrAll) {
+    const due = round2(totalPaid - totalReceived - openingBalance);
+    if (Math.abs(due) < 0.01) {
+      statusNote = `Account settled: **${partyLabel}** ke saath koi pending balance nahi hai.`;
+    } else if (due > 0) {
+      statusNote = `**${partyLabel}** se **${fmtSymbolRs(due)}** lena hai (Receivable).`;
+    } else {
+      statusNote = `**${partyLabel}** ko **${fmtSymbolRs(Math.abs(due))}** dena hai (Payable).`;
+    }
+  } else {
+    statusNote = `Closing Net Balance (Received - Paid): **${fmtSymbolRs(closingBalance)}**`;
+  }
+
+  let periodLabel = (dateRange && dateRange.label) ? dateRange.label : 'All Time';
+  if (periodLabel === 'All Time' && rows.length) {
+    periodLabel = `${rows[0].dateDisplay} to ${rows[rows.length - 1].dateDisplay}`;
+  }
+
+  const partySummary = Array.from(partySummaryMap.values()).sort((a, b) => a.party.localeCompare(b.party));
+
+  return {
+    isAll,
+    partyKey,
+    partyLabel,
+    from,
+    to,
+    periodLabel,
+    generatedAt: `${formatDateDDMMYYYY(getTodayDateStr())} ${new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true }).toUpperCase()}`,
+    openingBalance,
+    totalPaid,
+    totalReceived,
+    closingBalance,
+    statusNote,
+    rows,
+    partySummary
+  };
+}
+
+async function generateStatementPdf(stmt) {
+  try {
+    const hasJsPdf = await ensureExternalScript(
+      () => Boolean(window.jspdf && window.jspdf.jsPDF),
+      'https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js'
+    );
+    if (!hasJsPdf) {
+      showToast('PDF library load nahi hui — internet check karein.', 'error');
+      return false;
+    }
+
+    const needsUnicodeShape = containsNonLatinScript(stmt.partyLabel) ||
+      stmt.rows.some(r => containsNonLatinScript(r.party) || containsNonLatinScript(r.method) || containsNonLatinScript(r.notes));
+
+    const fileName = `DayToDay_${safeFileSlug(stmt.partyLabel)}_Statement_${getTodayDateStr()}.pdf`;
+
+    if (needsUnicodeShape) {
+      const hasH2C = await ensureExternalScript(
+        () => Boolean(window.html2canvas),
+        'https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js'
+      );
+      if (hasH2C) {
+        return await generateUnicodePdfViaCanvas(stmt, fileName);
+      }
+    }
+
+    const hasAutoTable = await ensureExternalScript(
+      () => Boolean(window.jspdf && window.jspdf.jsPDF && window.jspdf.jsPDF.API && window.jspdf.jsPDF.API.autoTable),
+      'https://cdn.jsdelivr.net/npm/jspdf-autotable@3.8.2/dist/jspdf.plugin.autotable.min.js'
+    );
+    if (!hasAutoTable) {
+      showToast('PDF table library load nahi hui.', 'error');
+      return false;
+    }
+
+    const { jsPDF } = window.jspdf;
+    const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' });
+    const pageW = doc.internal.pageSize.getWidth();
+    const pageH = doc.internal.pageSize.getHeight();
+    const margin = 34;
+
+    // Header Banner
+    doc.setFillColor(15, 23, 42);
+    doc.rect(0, 0, pageW, 86, 'F');
+    doc.setFillColor(16, 185, 129);
+    doc.rect(0, 82, pageW, 4, 'F');
+
+    doc.setTextColor(255, 255, 255);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(18);
+    doc.text('DayToDay Account Statement', margin, 34);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(10.5);
+    doc.setTextColor(203, 213, 225);
+    doc.text(`Party: ${sanitizePdfAscii(stmt.partyLabel)}`, margin, 54);
+    doc.text(`Period: ${sanitizePdfAscii(stmt.periodLabel)}`, margin, 70);
+
+    doc.setFontSize(9);
+    doc.text(`Generated: ${sanitizePdfAscii(stmt.generatedAt)}`, pageW - margin, 54, { align: 'right' });
+    doc.text(`Entries: ${stmt.rows.length}`, pageW - margin, 70, { align: 'right' });
+
+    // Summary Cards (3 equal boxes)
+    const boxY = 104;
+    const gap = 10;
+    const boxW = (pageW - margin * 2 - gap * 2) / 3;
+    const boxH = 52;
+    const cards = [
+      { label: 'TOTAL RECEIVED (CR)', val: fmtAsciiRs(stmt.totalReceived), bg: [236, 253, 245], border: [167, 243, 208], color: [5, 150, 105] },
+      { label: 'TOTAL PAID (DR)', val: fmtAsciiRs(stmt.totalPaid), bg: [254, 242, 242], border: [254, 202, 202], color: [220, 38, 38] },
+      { label: 'CLOSING BALANCE', val: fmtAsciiRs(stmt.closingBalance), bg: [241, 245, 249], border: [203, 213, 225], color: [15, 23, 42] }
+    ];
+    cards.forEach((c, i) => {
+      const bx = margin + i * (boxW + gap);
+      doc.setFillColor(...c.bg);
+      doc.setDrawColor(...c.border);
+      doc.setLineWidth(1);
+      doc.roundedRect(bx, boxY, boxW, boxH, 6, 6, 'FD');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.5);
+      doc.setTextColor(100, 116, 139);
+      doc.text(c.label, bx + 10, boxY + 17);
+      doc.setFontSize(12);
+      doc.setTextColor(...c.color);
+      doc.text(c.val, bx + 10, boxY + 38);
+    });
+
+    // Status line
+    const plainStatus = sanitizePdfAscii(String(stmt.statusNote || '').replace(/\*\*/g, ''));
+    let startY = boxY + boxH + 18;
+    if (plainStatus) {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9.5);
+      doc.setTextColor(30, 41, 59);
+      doc.text(plainStatus, margin, startY);
+      startY += 12;
+    }
+
+    const bodyRows = [];
+    if (stmt.from && Math.abs(stmt.openingBalance) > 0.001) {
+      bodyRows.push([
+        '',
+        formatDateDDMMYYYY(stmt.from),
+        'Opening',
+        '-',
+        'Opening Balance (before period)',
+        '-',
+        '-',
+        fmtAsciiRs(stmt.openingBalance)
+      ]);
+    }
+    stmt.rows.forEach(r => {
+      bodyRows.push([
+        String(r.sno),
+        r.dateDisplay,
+        r.type,
+        sanitizePdfAscii(stmt.isAll ? r.party : r.method),
+        sanitizePdfAscii(stmt.isAll ? (r.notes ? `${r.method} - ${r.notes}` : r.method) : (r.notes || '-')),
+        r.paid > 0 ? fmtIndianNum(r.paid) : '-',
+        r.received > 0 ? fmtIndianNum(r.received) : '-',
+        `${r.balance < 0 ? '-' : ''}${fmtIndianNum(r.balance)}`
+      ]);
+    });
+
+    bodyRows.push([
+      '',
+      '',
+      '',
+      '',
+      'TOTAL (Amounts in Rs.)',
+      fmtIndianNum(stmt.totalPaid),
+      fmtIndianNum(stmt.totalReceived),
+      `${stmt.closingBalance < 0 ? '-' : ''}${fmtIndianNum(stmt.closingBalance)}`
+    ]);
+
+    const col3Header = stmt.isAll ? 'Party' : 'Method';
+    const col4Header = stmt.isAll ? 'Method / Notes' : 'Notes / Details';
+
+    doc.autoTable({
+      startY,
+      margin: { left: margin, right: margin, bottom: 38 },
+      head: [['#', 'Date', 'Type', col3Header, col4Header, 'Paid (Dr)', 'Recv (Cr)', 'Balance']],
+      body: bodyRows,
+      theme: 'grid',
+      headStyles: {
+        fillColor: [15, 23, 42],
+        textColor: [255, 255, 255],
+        fontSize: 8.2,
+        fontStyle: 'bold',
+        halign: 'left',
+        cellPadding: 6
+      },
+      styles: {
+        font: 'helvetica',
+        fontSize: 8,
+        textColor: [30, 41, 59],
+        cellPadding: 5.5,
+        lineColor: [226, 232, 240],
+        lineWidth: 0.5,
+        overflow: 'linebreak'
+      },
+      alternateRowStyles: {
+        fillColor: [248, 250, 252]
+      },
+      columnStyles: {
+        0: { cellWidth: 24, halign: 'center' },
+        1: { cellWidth: 56 },
+        2: { cellWidth: 44 },
+        3: { cellWidth: stmt.isAll ? 72 : 58 },
+        4: { cellWidth: 'auto' },
+        5: { cellWidth: 56, halign: 'right' },
+        6: { cellWidth: 56, halign: 'right' },
+        7: { cellWidth: 62, halign: 'right', fontStyle: 'bold' }
+      },
+      didParseCell: (data) => {
+        if (data.section === 'body') {
+          const isTotalRow = data.row.index === bodyRows.length - 1;
+          if (isTotalRow) {
+            data.cell.styles.fillColor = [226, 232, 240];
+            data.cell.styles.fontStyle = 'bold';
+            data.cell.styles.textColor = [15, 23, 42];
+          } else {
+            if (data.column.index === 5 && data.cell.raw !== '-') data.cell.styles.textColor = [220, 38, 38];
+            if (data.column.index === 6 && data.cell.raw !== '-') data.cell.styles.textColor = [5, 150, 105];
+          }
+        }
+      },
+      didDrawPage: (data) => {
+        const pageNum = doc.internal.getNumberOfPages();
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(8);
+        doc.setTextColor(148, 163, 184);
+        doc.text(`DayToDay Statement · ${sanitizePdfAscii(stmt.partyLabel)}`, margin, pageH - 18);
+        doc.text(`Page ${data.pageNumber} of ${pageNum}`, pageW - margin, pageH - 18, { align: 'right' });
+      }
+    });
+
+    doc.save(fileName);
+    showToast(`PDF downloaded: ${stmt.partyLabel} ✓`, 'success');
+    return true;
+  } catch (err) {
+    console.error('PDF generation error:', err);
+    showToast('PDF generate karne me problem aayi.', 'error');
+    return false;
+  }
+}
+
+// Browser HarfBuzz-shaped fallback for statements containing Hindi/Devanagari notes
+async function generateUnicodePdfViaCanvas(stmt, fileName) {
+  const { jsPDF } = window.jspdf;
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' });
+  const pageW = doc.internal.pageSize.getWidth();
+  const pageH = doc.internal.pageSize.getHeight();
+
+  const ROWS_FIRST_PAGE = 17;
+  const ROWS_NEXT_PAGE = 24;
+  const chunks = [];
+  if (stmt.rows.length <= ROWS_FIRST_PAGE) {
+    chunks.push(stmt.rows);
+  } else {
+    chunks.push(stmt.rows.slice(0, ROWS_FIRST_PAGE));
+    for (let i = ROWS_FIRST_PAGE; i < stmt.rows.length; i += ROWS_NEXT_PAGE) {
+      chunks.push(stmt.rows.slice(i, i + ROWS_NEXT_PAGE));
+    }
+  }
+
+  const host = document.createElement('div');
+  host.style.cssText = 'position:fixed;left:-10000px;top:0;width:794px;background:#fff;z-index:-1;';
+  document.body.appendChild(host);
+
+  try {
+    for (let pIdx = 0; pIdx < chunks.length; pIdx++) {
+      const pageRows = chunks[pIdx];
+      const isFirst = pIdx === 0;
+      const isLast = pIdx === chunks.length - 1;
+
+      const rowsHtml = pageRows.map((r, i) => `
+        <tr style="background:${i % 2 === 1 ? '#f8fafc' : '#ffffff'};">
+          <td style="padding:6px 5px;border:1px solid #e2e8f0;text-align:center;">${r.sno}</td>
+          <td style="padding:6px 6px;border:1px solid #e2e8f0;white-space:nowrap;">${escapeHtml(r.dateDisplay)}</td>
+          <td style="padding:6px 6px;border:1px solid #e2e8f0;">${escapeHtml(r.type)}</td>
+          <td style="padding:6px 6px;border:1px solid #e2e8f0;">${escapeHtml(stmt.isAll ? r.party : r.method)}</td>
+          <td style="padding:6px 6px;border:1px solid #e2e8f0;word-break:break-word;">${escapeHtml(stmt.isAll ? (r.notes ? r.method + ' - ' + r.notes : r.method) : (r.notes || '-'))}</td>
+          <td style="padding:6px 6px;border:1px solid #e2e8f0;text-align:right;color:#dc2626;white-space:nowrap;">${r.paid > 0 ? '₹' + fmtIndianNum(r.paid) : '-'}</td>
+          <td style="padding:6px 6px;border:1px solid #e2e8f0;text-align:right;color:#059669;white-space:nowrap;">${r.received > 0 ? '₹' + fmtIndianNum(r.received) : '-'}</td>
+          <td style="padding:6px 6px;border:1px solid #e2e8f0;text-align:right;font-weight:700;white-space:nowrap;">${fmtSymbolRs(r.balance)}</td>
+        </tr>`).join('');
+
+      const openingHtml = isFirst && stmt.from && Math.abs(stmt.openingBalance) > 0.001
+        ? `<tr style="background:#f1f5f9;font-weight:600;">
+            <td style="padding:6px 5px;border:1px solid #e2e8f0;"></td>
+            <td style="padding:6px 6px;border:1px solid #e2e8f0;">${escapeHtml(formatDateDDMMYYYY(stmt.from))}</td>
+            <td style="padding:6px 6px;border:1px solid #e2e8f0;">Opening</td>
+            <td style="padding:6px 6px;border:1px solid #e2e8f0;">-</td>
+            <td style="padding:6px 6px;border:1px solid #e2e8f0;">Opening Balance</td>
+            <td style="padding:6px 6px;border:1px solid #e2e8f0;text-align:right;">-</td>
+            <td style="padding:6px 6px;border:1px solid #e2e8f0;text-align:right;">-</td>
+            <td style="padding:6px 6px;border:1px solid #e2e8f0;text-align:right;">${fmtSymbolRs(stmt.openingBalance)}</td>
+          </tr>`
+        : '';
+
+      const totalHtml = isLast
+        ? `<tr style="background:#e2e8f0;font-weight:800;color:#0f172a;">
+            <td colspan="5" style="padding:7px 8px;border:1px solid #cbd5e1;">TOTAL</td>
+            <td style="padding:7px 6px;border:1px solid #cbd5e1;text-align:right;white-space:nowrap;">${fmtSymbolRs(stmt.totalPaid)}</td>
+            <td style="padding:7px 6px;border:1px solid #cbd5e1;text-align:right;white-space:nowrap;">${fmtSymbolRs(stmt.totalReceived)}</td>
+            <td style="padding:7px 6px;border:1px solid #cbd5e1;text-align:right;white-space:nowrap;">${fmtSymbolRs(stmt.closingBalance)}</td>
+          </tr>`
+        : '';
+
+      const headerHtml = isFirst ? `
+        <div style="background:#0f172a;color:#fff;padding:24px 30px;border-bottom:4px solid #10b981;display:flex;justify-content:space-between;align-items:flex-end;">
+          <div>
+            <div style="font-size:21px;font-weight:800;margin-bottom:6px;">DayToDay Account Statement</div>
+            <div style="font-size:13px;color:#cbd5e1;">Party: <strong style="color:#fff;">${escapeHtml(stmt.partyLabel)}</strong></div>
+            <div style="font-size:12px;color:#cbd5e1;margin-top:2px;">Period: ${escapeHtml(stmt.periodLabel)}</div>
+          </div>
+          <div style="text-align:right;font-size:11px;color:#cbd5e1;">
+            <div>Generated: ${escapeHtml(stmt.generatedAt)}</div>
+            <div style="margin-top:2px;">Entries: ${stmt.rows.length}</div>
+          </div>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;padding:18px 30px 10px;">
+          <div style="background:#ecfdf5;border:1px solid #a7f3d0;border-radius:8px;padding:10px 12px;">
+            <div style="font-size:9.5px;font-weight:700;color:#64748b;">TOTAL RECEIVED (CR)</div>
+            <div style="font-size:15px;font-weight:800;color:#059669;margin-top:4px;">${fmtSymbolRs(stmt.totalReceived)}</div>
+          </div>
+          <div style="background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:10px 12px;">
+            <div style="font-size:9.5px;font-weight:700;color:#64748b;">TOTAL PAID (DR)</div>
+            <div style="font-size:15px;font-weight:800;color:#dc2626;margin-top:4px;">${fmtSymbolRs(stmt.totalPaid)}</div>
+          </div>
+          <div style="background:#f1f5f9;border:1px solid #cbd5e1;border-radius:8px;padding:10px 12px;">
+            <div style="font-size:9.5px;font-weight:700;color:#64748b;">CLOSING BALANCE</div>
+            <div style="font-size:15px;font-weight:800;color:#0f172a;margin-top:4px;">${fmtSymbolRs(stmt.closingBalance)}</div>
+          </div>
+        </div>
+        <div style="padding:0 30px 12px;font-size:12px;font-weight:700;color:#1e293b;">${escapeHtml(String(stmt.statusNote || '').replace(/\*\*/g, ''))}</div>
+      ` : `
+        <div style="background:#0f172a;color:#fff;padding:12px 30px;font-size:12.5px;font-weight:700;border-bottom:3px solid #10b981;">
+          DayToDay Statement · ${escapeHtml(stmt.partyLabel)} (${escapeHtml(stmt.periodLabel)})
+        </div>`;
+
+      host.innerHTML = `
+        <div style="width:794px;min-height:1122px;background:#ffffff;color:#0f172a;font-family:'Inter','Noto Sans Devanagari',sans-serif;display:flex;flex-direction:column;justify-content:space-between;">
+          <div>
+            ${headerHtml}
+            <div style="padding:${isFirst ? '0' : '16px'} 30px 20px;">
+              <table style="width:100%;border-collapse:collapse;font-size:10.5px;color:#1e293b;">
+                <thead>
+                  <tr style="background:#0f172a;color:#ffffff;">
+                    <th style="padding:7px 5px;border:1px solid #0f172a;width:28px;">#</th>
+                    <th style="padding:7px 6px;border:1px solid #0f172a;text-align:left;width:74px;">Date</th>
+                    <th style="padding:7px 6px;border:1px solid #0f172a;text-align:left;width:62px;">Type</th>
+                    <th style="padding:7px 6px;border:1px solid #0f172a;text-align:left;width:82px;">${stmt.isAll ? 'Party' : 'Method'}</th>
+                    <th style="padding:7px 6px;border:1px solid #0f172a;text-align:left;">${stmt.isAll ? 'Method / Notes' : 'Notes / Details'}</th>
+                    <th style="padding:7px 6px;border:1px solid #0f172a;text-align:right;width:76px;">Paid (Dr)</th>
+                    <th style="padding:7px 6px;border:1px solid #0f172a;text-align:right;width:76px;">Recv (Cr)</th>
+                    <th style="padding:7px 6px;border:1px solid #0f172a;text-align:right;width:84px;">Balance</th>
+                  </tr>
+                </thead>
+                <tbody>${openingHtml}${rowsHtml}${totalHtml}</tbody>
+              </table>
+            </div>
+          </div>
+          <div style="padding:12px 30px 20px;border-top:1px solid #e2e8f0;font-size:10px;color:#64748b;display:flex;justify-content:space-between;">
+            <span>DayToDay Chat · ${escapeHtml(stmt.partyLabel)}</span>
+            <span>Page ${pIdx + 1} of ${chunks.length}</span>
+          </div>
+        </div>`;
+
+      if (document.fonts && document.fonts.ready) {
+        try { await document.fonts.ready; } catch (e) {}
+      }
+      const canvas = await window.html2canvas(host.firstElementChild, {
+        scale: 2,
+        backgroundColor: '#ffffff',
+        useCORS: true,
+        logging: false
+      });
+      const imgData = canvas.toDataURL('image/jpeg', 0.94);
+      if (pIdx > 0) doc.addPage();
+      doc.addImage(imgData, 'JPEG', 0, 0, pageW, pageH);
+    }
+    doc.save(fileName);
+    showToast(`PDF downloaded: ${stmt.partyLabel} ✓`, 'success');
+    return true;
+  } finally {
+    host.remove();
+  }
+}
+
+async function generateStatementExcel(stmt) {
+  try {
+    const hasXlsx = await ensureExternalScript(
+      () => Boolean(window.XLSX && window.XLSX.utils),
+      'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js'
+    );
+    if (!hasXlsx) {
+      showToast('Excel library load nahi hui — internet check karein.', 'error');
+      return false;
+    }
+
+    const XLSX = window.XLSX;
+    const wb = XLSX.utils.book_new();
+    const aoa = [
+      ['DayToDay Account Statement'],
+      ['Party', stmt.partyLabel, '', 'Generated At', stmt.generatedAt],
+      ['Period', stmt.periodLabel, '', 'Total Entries', stmt.rows.length],
+      ['Status', String(stmt.statusNote || '').replace(/\*\*/g, '')],
+      [],
+      ['Summary', 'Total Received (Cr)', 'Total Paid (Dr)', 'Opening Balance', 'Closing Balance'],
+      ['Amount (₹)', stmt.totalReceived, stmt.totalPaid, stmt.openingBalance, stmt.closingBalance],
+      [],
+      ['S.No', 'Date', 'Time', 'Type', 'Party', 'Payment Method', 'Notes / Details', 'Paid (Dr)', 'Received (Cr)', 'Running Balance']
+    ];
+
+    const headerRowIdx = aoa.length; // 1-indexed Excel row number = 9
+    if (stmt.from && Math.abs(stmt.openingBalance) > 0.001) {
+      aoa.push(['', formatDateDDMMYYYY(stmt.from), '', 'Opening', stmt.partyLabel, '-', 'Opening Balance (before period)', 0, 0, stmt.openingBalance]);
+    }
+
+    const firstDataRow = aoa.length + 1;
+    stmt.rows.forEach(r => {
+      aoa.push([
+        r.sno,
+        r.dateDisplay,
+        r.time || '',
+        r.type,
+        r.party,
+        r.method,
+        r.notes || '',
+        r.paid || 0,
+        r.received || 0,
+        r.balance
+      ]);
+    });
+    const lastDataRow = aoa.length;
+
+    const totalRowIndex = aoa.length;
+    aoa.push(['', '', '', '', '', '', 'TOTAL', 0, 0, stmt.closingBalance]);
+
+    const ws = XLSX.utils.aoa_to_sheet(aoa);
+    // Real Excel SUM formulas for Paid & Received columns (H & I)
+    if (lastDataRow >= firstDataRow) {
+      ws[`H${totalRowIndex + 1}`] = { t: 'n', f: `SUM(H${firstDataRow}:H${lastDataRow})`, v: stmt.totalPaid, z: '#,##0.00' };
+      ws[`I${totalRowIndex + 1}`] = { t: 'n', f: `SUM(I${firstDataRow}:I${lastDataRow})`, v: stmt.totalReceived, z: '#,##0.00' };
+    }
+
+    // Apply clean number formatting to summary + transaction amount columns
+    ['B7', 'C7', 'D7', 'E7'].forEach(addr => {
+      if (ws[addr] && typeof ws[addr].v === 'number') ws[addr].z = '#,##0.00';
+    });
+    for (let r = headerRowIdx + 1; r <= totalRowIndex + 1; r++) {
+      ['H', 'I', 'J'].forEach(col => {
+        const addr = `${col}${r}`;
+        if (ws[addr] && typeof ws[addr].v === 'number') ws[addr].z = '#,##0.00';
+      });
+    }
+
+    ws['!merges'] = [
+      { s: { r: 0, c: 0 }, e: { r: 0, c: 9 } },
+      { s: { r: 3, c: 1 }, e: { r: 3, c: 9 } }
+    ];
+    ws['!cols'] = [
+      { wch: 7 },  // S.No
+      { wch: 13 }, // Date
+      { wch: 11 }, // Time
+      { wch: 11 }, // Type
+      { wch: 20 }, // Party
+      { wch: 16 }, // Method
+      { wch: 34 }, // Notes
+      { wch: 14 }, // Paid
+      { wch: 14 }, // Received
+      { wch: 16 }  // Balance
+    ];
+
+    XLSX.utils.book_append_sheet(wb, ws, 'Statement');
+
+    if (stmt.isAll && stmt.partySummary.length) {
+      const sumAoa = [
+        ['Party-wise Summary', '', '', '', ''],
+        ['Period', stmt.periodLabel],
+        [],
+        ['Party', 'Entries', 'Total Paid (Dr)', 'Total Received (Cr)', 'Net Balance (Cr - Dr)']
+      ];
+      stmt.partySummary.forEach(p => {
+        sumAoa.push([p.party, p.count, p.paid, p.received, p.net]);
+      });
+      const wsSum = XLSX.utils.aoa_to_sheet(sumAoa);
+      for (let r = 5; r <= sumAoa.length; r++) {
+        ['C', 'D', 'E'].forEach(col => {
+          const addr = `${col}${r}`;
+          if (wsSum[addr] && typeof wsSum[addr].v === 'number') wsSum[addr].z = '#,##0.00';
+        });
+      }
+      wsSum['!cols'] = [{ wch: 24 }, { wch: 10 }, { wch: 16 }, { wch: 18 }, { wch: 20 }];
+      XLSX.utils.book_append_sheet(wb, wsSum, 'Party Summary');
+    }
+
+    const fileName = `DayToDay_${safeFileSlug(stmt.partyLabel)}_Statement_${getTodayDateStr()}.xlsx`;
+    XLSX.writeFile(wb, fileName);
+    showToast(`Excel downloaded: ${stmt.partyLabel} ✓`, 'success');
+    return true;
+  } catch (err) {
+    console.error('Excel generation error:', err);
+    showToast('Excel generate karne me problem aayi.', 'error');
+    return false;
+  }
+}
+
+async function downloadStatementFromSpec(encodedSpec, format) {
+  try {
+    const spec = JSON.parse(decodeURIComponent(encodedSpec));
+    const stmt = buildStatementDataset(spec.partyKey, {
+      from: spec.from || null,
+      to: spec.to || null,
+      label: spec.label || 'All Time'
+    });
+    if (!stmt.rows.length) {
+      showToast('Is period ke liye ab koi entries nahi mili.', 'error');
+      return;
+    }
+    if (format === 'excel') await generateStatementExcel(stmt);
+    else await generateStatementPdf(stmt);
+  } catch (e) {
+    showToast('Statement download failed.', 'error');
+  }
 }
